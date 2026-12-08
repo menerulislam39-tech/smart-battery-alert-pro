@@ -31,6 +31,16 @@ class BatteryAlertReceiver : BroadcastReceiver() {
     companion object {
         /** 5-minute 100% repeat reminder (see AlarmManagerHelper.scheduleFullReminder). */
         const val ACTION_FULL_REMINDER = "com.smartbattery.alert.ACTION_FULL_REMINDER"
+        /** Snooze time reached: re-ring the snoozed alarm once. */
+        const val ACTION_SNOOZE = "com.smartbattery.alert.ACTION_SNOOZE"
+        /** User tapped "৫ মিনিট পরে আবার" (notification action):
+         * schedule the snooze, then stop the ringing alarm. */
+        const val ACTION_SNOOZE_REQUEST = "com.smartbattery.alert.ACTION_SNOOZE_REQUEST"
+        /** Payload of a snooze (rides in the PendingIntent extras). */
+        const val EXTRA_SNOOZE_PERCENT = "snooze_percent"
+        const val EXTRA_SNOOZE_MESSAGE = "snooze_message"
+        const val EXTRA_SNOOZE_TITLE = "snooze_title"
+        const val EXTRA_SNOOZE_IS_CONNECTION = "snooze_is_connection"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -76,6 +86,48 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                     // once — handled by the cached check above).
                 }
                 when (intent.action) {
+                    ACTION_SNOOZE_REQUEST -> {
+                        // User tapped "৫ মিনিট পরে আবার" on the
+                        // notification: stop the ringing alarm first
+                        // (which cancels any older snooze), then
+                        // schedule the new one — the order matters.
+                        AlarmManagerHelper.stopAlarm()
+                        AlarmManagerHelper.stopAlarmService(context.applicationContext)
+                        context.applicationContext.sendBroadcast(
+                            Intent(AlarmService.ACTION_ALARM_STOPPED)
+                        )
+                        AlarmManagerHelper.scheduleSnooze(
+                            context.applicationContext,
+                            intent.getIntExtra(EXTRA_SNOOZE_PERCENT, 100),
+                            intent.getStringExtra(EXTRA_SNOOZE_MESSAGE)
+                                ?: "ব্যাটারি ১০০% — চার্জার খুলে ফেলো",
+                            intent.getStringExtra(EXTRA_SNOOZE_TITLE)
+                                ?: "চার্জ থেকে খুলো",
+                            intent.getBooleanExtra(EXTRA_SNOOZE_IS_CONNECTION, false)
+                        )
+                    }
+                    ACTION_SNOOZE -> {
+                        // Snooze time reached: re-ring the same alarm
+                        // once. The fully-stopped / remote kill-switch
+                        // gates above already ran, so a stopped app
+                        // never re-rings from a snooze.
+                        val percent = intent.getIntExtra(EXTRA_SNOOZE_PERCENT, 100)
+                        val message = intent.getStringExtra(EXTRA_SNOOZE_MESSAGE)
+                            ?: "ব্যাটারি ${toBengaliDigits(percent)}% — চার্জার খুলে ফেলো"
+                        val title = intent.getStringExtra(EXTRA_SNOOZE_TITLE)
+                            ?: "চার্জ থেকে খুলো"
+                        if (intent.getBooleanExtra(EXTRA_SNOOZE_IS_CONNECTION, false)) {
+                            AlarmManagerHelper.startConnectionAlarmService(
+                                context.applicationContext,
+                                settings.alarmToneUri, title, message, percent
+                            )
+                        } else {
+                            AlarmManagerHelper.startAlarmService(
+                                context.applicationContext,
+                                settings.alarmToneUri, percent, message
+                            )
+                        }
+                    }
                     Intent.ACTION_POWER_DISCONNECTED -> {
                         val info = BatteryManagerHelper.readCurrent(context.applicationContext)
                         ConnectionAlertEngine.fireChargerDisconnected(
@@ -85,6 +137,12 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                         )
                         repository.clearFired()
                         AlarmManagerHelper.cancelFullReminder(context.applicationContext)
+                        // The charger is out, so a battery snooze's job
+                        // is done — cancel it. A connection snooze was
+                        // explicitly asked for, so it is left alone.
+                        AlarmManagerHelper.cancelSnooze(
+                            context.applicationContext, isConnection = false
+                        )
                         if (info != null) {
                             ChargeSessionTracker.onReading(context.applicationContext, info)
                         }
