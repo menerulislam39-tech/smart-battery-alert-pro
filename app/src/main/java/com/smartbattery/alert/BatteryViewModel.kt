@@ -150,12 +150,18 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     fun startLiveStream() {
         stopLiveStream()
         streamJob = viewModelScope.launch(Dispatchers.IO) {
-            repository.settings.first()
+            // Use the freshly read settings for the gate below, not
+            // settings.value: the StateFlow updates on its own
+            // collector, so right after a toggle (e.g. fully-stopped
+            // switched back off) settings.value can still hold the
+            // old value and this stream would wrongly never start
+            // until the next foreground.
+            val freshSettings = repository.settings.first()
             _settingsLoaded.value = true
             // Fully-stopped app must not open the stream (or the alarm
             // poll) when the screen comes back — the toggle handler
             // restarts it explicitly when re-enabled.
-            if (settings.value.appFullyStopped) return@launch
+            if (freshSettings.appFullyStopped) return@launch
             startAlarmPoll()
             FirebaseControl.streamControl(
                 onStatus = { status ->
@@ -337,6 +343,29 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         // Re-read the admin kill switch every time the app comes back
         // to the foreground.
         checkRemoteStatus()
+    }
+
+    /**
+     * "এখনই চেক করো" button — the manual check, and the ONLY way a
+     * threshold ever fires in BACKGROUND OFF mode.
+     *
+     * refreshNow() alone only refreshed the display: it never fed
+     * the reading to the engine, so in BACKGROUND OFF mode tapping
+     * the button at 100% showed 100% and rang nothing — the mode's
+     * whole promise ("বন্ধ — শুধু এখনই চেক করো") was broken. This
+     * feeds the fresh reading to the engine as a manual check: the
+     * mode gate is bypassed, but the fully-stopped flag, the remote
+     * kill switch, and the once-per-cycle fired set still apply,
+     * and no automatic 5-minute reminder chain starts from it.
+     * Kept separate from refreshNow() on purpose: onResume also
+     * calls refreshNow(), and merely opening the app must not ring.
+     */
+    fun checkNow() {
+        refreshNow()
+        viewModelScope.launch {
+            val info = BatteryManagerHelper.readCurrent(getApplication()) ?: return@launch
+            BatteryAlertEngine.handleReading(getApplication(), info, manual = true)
+        }
     }
 
     /**
@@ -607,6 +636,12 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
             stopLiveStream()
             repository.resetToDefaults()
             BatteryAlertEngine.cancelBackupWork(getApplication())
+            // Reset also clears the fully-stopped flag, so the live
+            // stream must come back too — otherwise kill-switch and
+            // update changes stop arriving until the next foreground.
+            // (Backup work + the WiFi monitor come back through the
+            // settings collector in init.)
+            if (!repository.settings.first().appFullyStopped) startLiveStream()
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.smartbattery.alert.ui.screens
 
+import android.app.Activity
 import android.content.Intent
 import android.media.RingtoneManager
 import android.net.Uri
@@ -75,6 +76,10 @@ fun SettingsScreen(
     val tonePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        // Cancelling the picker (back button) returns RESULT_CANCELED
+        // with no data — that used to call setAlarmToneUri(null) and
+        // silently wipe a previously chosen custom tone.
+        if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
         val uri: Uri? = result.data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
         viewModel.setAlarmToneUri(uri?.toString())
     }

@@ -15,7 +15,7 @@ android {
         applicationId = "com.smartbattery.alert"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
+        versionCode = 8
         versionName = "0000000001"
     }
 

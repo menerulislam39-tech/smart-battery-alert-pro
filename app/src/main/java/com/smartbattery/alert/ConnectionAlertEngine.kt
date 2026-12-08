@@ -30,8 +30,8 @@ object ConnectionAlertEngine {
      * verified to have real internet (NET_CAPABILITY_VALIDATED).
      * Merely being associated with a router is NOT enough — a router
      * with no internet, or a captive portal, does not count.
-     * This only reads the connectivity state; the app never uses the
-     * network itself (it has no INTERNET permission).
+     * This only reads the connectivity state; it never sends anything
+     * (the app's INTERNET permission is only for the in-app updater).
      */
     fun isWifiConnectedWithInternet(context: Context): Boolean {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

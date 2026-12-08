@@ -93,7 +93,7 @@ Custom % ঘরে ৩০ বা তার কম % (যেমন ১০) বস
 - চেক প্রথমে Firebase-এর `smartbattery/update` নোড থেকে `{versionCode, versionName, apkUrl, notes}` পড়ে (নিচের Firebase কন্ট্রোল দেখো); Firebase না পেলে আগের `https://menarul.cc.cd/battery-update/version.json`-ই fallback হিসেবে দেখে। নতুন versionCode থাকলে বাংলায় ডায়ালগ আসে — "নতুন আপডেট এসেছে — ডাউনলোড ও ইনস্টল করো" চাপলেই APK নামবে আর সিস্টেমের ইনস্টল প্রম্পট আসবে।
 - প্রথমবার Android "অজানা অ্যাপ ইনস্টল" অনুমতি চাইতে পারে — সিস্টেমের স্ক্রিনেই দিতে হয় (manifest-এ `REQUEST_INSTALL_PACKAGES` আছে বলে)।
 - **সীমা, সৎভাবে:** অ্যাপ নিজে নিজের বাগ ঠিক করতে পারে না — নতুন ভার্সন আসলে নিজে থেকে জানাবে আর এক চাপে ইনস্টল করতে দেবে; বাগের ফিক্স নতুন বিল্ডেই আসে। আপডেট চেক অফলাইনে চুপচাপ ব্যর্থ হয় — কোনো এরর চাপিয়ে দেওয়া হয় না।
-- **সার্ভার সাইড:** version.json + APK menarul.cc.cd-তে বসানো আছে (এখন versionCode 7)। পরের রিলিজের versionCode 7-এর চেয়ে বড় হতেই হবে (যেমন 8), নাহলে কোনো আপডেট দেখাবে না — versionName যত ছোটই হোক না কেন।
+- **সার্ভার সাইড:** version.json + APK menarul.cc.cd-তে বসানো আছে (এখন versionCode 8)। পরের রিলিজের versionCode 8-এর চেয়ে বড় হতেই হবে (যেমন 9), নাহলে কোনো আপডেট দেখাবে না — versionName যত ছোটই হোক না কেন।
 
 ## Firebase কন্ট্রোল — অ্যাডমিন + ইউজার
 
@@ -162,7 +162,7 @@ console.firebase.google.com → menarultech প্রজেক্ট → বা�
 
 - প্রথমবার অ্যাপ খুললে অনুমতি চেকলিস্ট আসে (পারমিশন সেটআপ) — প্রতিটা পারমিশন একটা করে ধাপ: কীসের জন্য (বাংলায় এক লাইন), অবস্থা (✓ দেওয়া হয়েছে / এখনো দেওয়া হয়নি), আর বাটন চাপলেই ঠিক ওই সেটিংস পেজে যায়। পেজ খোলার আগে যাচাই হয় পেজটা আদৌ আছে কিনা — না থাকলে পরের উপায় (যেমন ব্যাটারি ডায়ালগ না খুললে অপটিমাইজেশন লিস্ট) চেষ্টা হয়, সব ব্যর্থ হলে বাংলায় Toast দেখায় আর App info খোলে। প্রতিটা ধাপের নিচে লেখা থাকে পেজ খুললে ঠিক কী চাপতে হবে, আর প্রথম বাকি ধাপটা "এখন এই ধাপটা করো" বলে হাইলাইট হয়। সেটিংস থেকে ফিরে এলে অবস্থা আবার চেক হয়ে ✓ দেখায় — চালু না হলে ওই ধাপে "চালু হয়নি — আবার চেষ্টা করো" দেখাবে। কোনো পারমিশন বাকি থাকলে পরের বার অ্যাপ খুললেও checklist আবার আসবে — শুধু প্রথমবার নয়। "ড্যাশবোর্ডে যাও" চাপলে আর প্রথমবারের মতো আসে না — Settings-এর "অ্যাডভান্সড সেটআপ" চাপলেই যেকোনো সময় আবার খোলা যায়।
 - পাঁচটা পারমিশন: (১) নোটিফিকেশন — সিস্টেম ডায়ালগ খোলে; (২) ব্যাটারি অপটিমাইজেশন ছাড় — এই অ্যাপের জন্য সিস্টেম ডায়ালগ খোলে (ফোনে না থাকলে অপটিমাইজেশন তালিকার পেজ + "Don't optimize" নির্দেশনা); (৩) অন্য অ্যাপের উপরে দেখাও — এই অ্যাপের পেজে deep link (HyperOS/MIUI ফোনে "পপ-আপ উইন্ডো দেখাও" আলাদা করে চালু করতে হতে পারে); (৪) ফুল-স্ক্রিন নোটিফিকেশন (Android 14+) — এই অ্যাপের পেজে deep link, ১৪-এর নিচে দরকার নেই; (৫) অজানা অ্যাপ ইনস্টল — এই অ্যাপের পেজে deep link (ইন-অ্যাপ আপডেটারের জন্য)।
-- ঐচ্ছিক ৬ নম্বর ধাপ — Shizuku / রুট: Shizuku চালু থাকলে বা রুট থাকলে অ্যাপ নিজে ব্যাটারি-অপটিমাইজেশন ছাড় দেয় (`cmd deviceidle whitelist +com.smartbattery.alert` কমান্ড দিয়ে), তারপর `isIgnoringBatteryOptimizations` দিয়ে আসলেই চালু হয়েছে কিনা যাচাই করে "অটো চালু হয়েছে ✓" দেখায়। Shizuku না থাকলে Play Store থেকে ইনস্টল করার বাটন আছে। এটা কখনো launch আটকায় না — না থাকলেও অ্যাপ আগের মতোই চলে। Shizuku API 13.1.5 (Maven Central-এ যাচাই করা)। কোড ৭ থেকে shell কমান্ড UserService পদ্ধতিতে চলে (bindUserService + ShellUserService) — 13.1.5-এ `newProcess` private বলে পুরনো পদ্ধতিতে বিল্ড ভাঙছিল।
+- ঐচ্ছিক ৬ নম্বর ধাপ — Shizuku / রুট: Shizuku চালু থাকলে বা রুট থাকলে অ্যাপ নিজে ব্যাটারি-অপটিমাইজেশন ছাড় দেয় (`cmd deviceidle whitelist +com.smartbattery.alert` কমান্ড দিয়ে), তারপর `isIgnoringBatteryOptimizations` দিয়ে আসলেই চালু হয়েছে কিনা যাচাই করে "অটো চালু হয়েছে ✓" দেখায়। Shizuku না থাকলে Play Store থেকে ইনস্টল করার বাটন আছে। এটা কখনো launch আটকায় না — না থাকলেও অ্যাপ আগের মতোই চলে। Shizuku API 13.1.5 (Maven Central-এ যাচাই করা)। কোড ৭ থেকে shell কমান্ড UserService পদ্ধতিতে চলে (bindUserService + ShellUserService) — 13.1.5-এ `newProcess` private বলে পুরনো পদ্ধতিতে বিল্ড ভাঙছিল। কোড ৮ থেকে grant-এর প্রতিটা ধাপের আলাদা ফলাফল বাংলায় দেখায় (WhitelistTestResult), "পরীক্ষা করো" বাটন + diagnoseShizuku লাইন আছে, আর প্রতিটা কমান্ডের পর `destroy()` ডাকা হয়।
 - HyperOS-এ swipe/autostart: Recent থেকে অ্যাপ কাটলে (swipe) HyperOS প্রায় force-stop-এর মতো বন্ধ করে দেয় — তখন manifest receiver, WorkManager ব্যাকআপ, অ্যালার্ম সব বন্ধ থাকে যতক্ষণ না আবার খুলছো। ঠেকাতে: Autostart ON করো (checklist-এর HyperOS ধাপে "Autostart পেজ খুলো" বাটন — Security অ্যাপ → Autostart), Battery saver → No restrictions বাছো, আর Recent-এ অ্যাপের কার্ডে lock (তালা) আইকন চাপো। এই তিনটে + ব্যাটারি ছাড় চালু থাকলে swipe-এর পরেও অ্যালার্ম চলবে। Settings থেকে force-stop করলে কোনো অ্যাপই কিছু করতে পারে না — আবার খুলতেই হবে।
 - Exact alarm লাগে না — অ্যাপ শুধু setAndAllowWhileIdle ব্যবহার করে, তাই SCHEDULE_EXACT_ALARM চাওয়া হয় না।
 - Accessibility চাওয়া হয় না — সবচেয়ে সেনসিটিভ পারমিশন (স্ক্রিনের সবকিছু পড়তে পারে, পাসওয়ার্ডসহ), আর এই অ্যাপের কোনো ফিচারের জন্য এটা দরকার নেই।
@@ -204,7 +204,7 @@ console.firebase.google.com → menarultech প্রজেক্ট → বা�
 | Gradle wrapper | 8.9 |
 | compileSdk / targetSdk | 35 |
 | minSdk | 26 |
-| versionCode / versionName | 7 / 0000000001 |
+| versionCode / versionName | 8 / 0000000001 |
 | DataStore Preferences | 1.3.0 |
 | WorkManager | 2.12.0 |
 | Shizuku API | 13.1.5 |
@@ -306,7 +306,7 @@ SmartBatteryAlertPro/
 
 | মডিউল | অ্যাপ | প্যাকেজ | ভার্সন |
 |---|---|---|---|
-| `app/` | Smart Battery Alert Pro (ইউজার অ্যাপ) | `com.smartbattery.alert` | versionCode 7 / 0000000001 |
+| `app/` | Smart Battery Alert Pro (ইউজার অ্যাপ) | `com.smartbattery.alert` | versionCode 8 / 0000000001 |
 | `admin/` | SBA Admin (অ্যাডমিন অ্যাপ) | `com.smartbattery.admin` | versionCode 1 / 1.0 |
 
 মূল ফাইলগুলো কী করে (বিস্তারিত ফাইল তালিকা নিচে):

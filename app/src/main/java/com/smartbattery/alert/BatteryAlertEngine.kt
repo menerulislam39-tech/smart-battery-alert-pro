@@ -72,17 +72,35 @@ object BatteryAlertEngine {
         WorkManager.getInstance(context).cancelUniqueWork(BACKUP_WORK_NAME)
     }
 
-    suspend fun onBatteryChanged(context: Context, settings: AppSettings, info: BatteryInfo) {
+    suspend fun onBatteryChanged(
+        context: Context,
+        settings: AppSettings,
+        info: BatteryInfo,
+        /**
+         * Manual check ("এখনই চেক করো"): bypasses the SMART_EVENT
+         * mode gate only. The fully-stopped flag and the remote kill
+         * switch still apply, and no automatic 5-minute reminder
+         * chain is ever started from a manual check in BACKGROUND
+         * OFF mode (see the mode guards below).
+         */
+        manual: Boolean = false
+    ) {
         engineMutex.withLock {
-            onBatteryChangedLocked(context, settings, info)
+            onBatteryChangedLocked(context, settings, info, manual)
         }
     }
 
-    private suspend fun onBatteryChangedLocked(context: Context, settings: AppSettings, info: BatteryInfo) {
+    private suspend fun onBatteryChangedLocked(
+        context: Context,
+        settings: AppSettings,
+        info: BatteryInfo,
+        manual: Boolean
+    ) {
         // Local kill switch (Part C, issue 10): fully stopped = no
-        // threshold, overheat, or reminder fires from any path.
+        // threshold, overheat, or reminder fires from any path —
+        // not even a manual check.
         if (settings.appFullyStopped) return
-        if (settings.mode != OperatingMode.SMART_EVENT) return
+        if (settings.mode != OperatingMode.SMART_EVENT && !manual) return
         if (info.levelPercent < 0) return
         val repository = SettingsRepository(context.applicationContext)
         // Admin kill switch (Firebase, cached): while the app is off,
@@ -138,8 +156,12 @@ object BatteryAlertEngine {
         // died while plugged in at 100%, the fired flag survived but
         // the 5-minute chain died with it. Re-schedule it — but only
         // when none is already pending, so the 5-minute cadence is
-        // never reset by the frequent battery readings.
-        if (info.isCharging && info.levelPercent >= 100 && settings.repeatFullReminder) {
+        // never reset by the frequent battery readings. Only in
+        // Smart Event Mode: a manual check in BACKGROUND OFF must
+        // never start an automatic chain behind the user's back.
+        if (info.isCharging && info.levelPercent >= 100 && settings.repeatFullReminder &&
+            settings.mode == OperatingMode.SMART_EVENT
+        ) {
             val t100 = settings.thresholdFor(100)
             if (t100?.enabled == true && !AlarmManagerHelper.isFullReminderScheduled(context)) {
                 AlarmManagerHelper.scheduleFullReminder(context)
@@ -281,20 +303,23 @@ object BatteryAlertEngine {
                 repository.markFired(threshold.percent)
                 fired += threshold.percent
             }
-            if (delivered && threshold.percent >= 100 && info.isCharging && settings.repeatFullReminder) {
+            if (delivered && threshold.percent >= 100 && info.isCharging && settings.repeatFullReminder &&
+                settings.mode == OperatingMode.SMART_EVENT
+            ) {
                 // First reminder in 5 minutes; each firing re-schedules
-                // itself until the charger is unplugged.
+                // itself until the charger is unplugged. Never from a
+                // manual check in BACKGROUND OFF mode.
                 AlarmManagerHelper.scheduleFullReminder(context)
             }
         }
     }
 
     /** Convenience entry point for the ViewModel/worker when settings are not yet loaded. */
-    fun handleReading(context: Context, info: BatteryInfo) {
+    fun handleReading(context: Context, info: BatteryInfo, manual: Boolean = false) {
         engineScope.launch {
             val repository = SettingsRepository(context.applicationContext)
             val settings = repository.settings.first()
-            onBatteryChanged(context.applicationContext, settings, info)
+            onBatteryChanged(context.applicationContext, settings, info, manual)
         }
     }
 }

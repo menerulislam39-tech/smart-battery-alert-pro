@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.IBinder
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
@@ -45,8 +46,48 @@ import java.util.concurrent.atomic.AtomicReference
  * is private in 13.1.5 — "Prepare to remove Shizuku#newProcess,
  * developers should have to use UserService instead" (official
  * changelog) — so newProcess is not used anywhere.
+ *
+ * README-checked (RikkaApps/Shizuku-API README, read 2026-12-08):
+ * the UserService needs NO <service> entry in AndroidManifest — the
+ * Shizuku server spawns it by component name; only ShizukuProvider
+ * is declared there. The service implements destroy() (AIDL id
+ * 16777114): the server calls it when the service is replaced, and
+ * this helper calls it after each one-shot command, because
+ * unbindUserService alone does NOT kill the process. version()
+ * tracks the app's own versionCode, so an app update always starts
+ * a fresh service instead of reusing a stale privileged process
+ * running old code. tag() is set so the service identity survives
+ * ProGuard/R8 renames (the class name alone would not).
  */
 object ShizukuHelper {
+
+    /**
+     * The result of one attempt to grant the battery-optimization
+     * exemption with Shizuku or root. Every step fails differently,
+     * so the Setup screen can show WHY it did not work instead of one
+     * generic "হয়নি". `via` in [Success] is "Shizuku" or "রুট".
+     * Nested here on purpose: SetupScreen uses it as
+     * ShizukuHelper.WhitelistTestResult.
+     */
+    sealed class WhitelistTestResult {
+        data class Success(val via: String) : WhitelistTestResult()
+        object NoPrivilege : WhitelistTestResult()
+        data class BindFailed(val reason: String) : WhitelistTestResult()
+        data class CommandFailed(val exitCode: Int) : WhitelistTestResult()
+        object VerifyFailed : WhitelistTestResult()
+        object ShizukuNotRunning : WhitelistTestResult()
+        object ShizukuNotGranted : WhitelistTestResult()
+
+        fun message(): String = when (this) {
+            is Success -> "ব্যাটারি ছাড় চালু হয়েছে ✓ ($via দিয়ে)"
+            NoPrivilege -> "বিশেষ অধিকার নেই — Shizuku অনুমতি দাও, বা রুট অনুমতি দাও, তারপর আবার চাপো"
+            is BindFailed -> "Shizuku সার্ভিসে যুক্ত হওয়া যায়নি — $reason"
+            is CommandFailed -> "ছাড় দেওয়ার কমান্ড ব্যর্থ হয়েছে (exit code: $exitCode) — Shizuku সার্ভার চালু আছে কিনা দেখো, তারপর আবার চাপো"
+            VerifyFailed -> "কমান্ড চলেছে, কিন্তু যাচাইয়ে ছাড় চালু দেখাচ্ছে না — ২ নম্বর ধাপ থেকে সিস্টেম পেজে গিয়ে হাতে করো"
+            ShizukuNotRunning -> "Shizuku চালু নেই — Shizuku অ্যাপ খুলে Start করো (ইনস্টল না থাকলে আগে ইনস্টল করো)"
+            ShizukuNotGranted -> "Shizuku অনুমতি হয়নি — Shizuku অ্যাপে গিয়ে এই অ্যাপকে Allow করো"
+        }
+    }
 
     /** The Shizuku manager app's package. */
     const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
@@ -190,43 +231,206 @@ object ShizukuHelper {
     /**
      * Grants the battery-optimization exemption WITH Shizuku or root,
      * then VERIFIES it with the same check the checklist row uses.
-     * Returns true only when the exemption is really on afterwards.
-     * Shizuku is tried first; root is tried only if the user already
-     * allowed it (testRootAccess prompts, so it runs here only after
-     * the user tapped the button).
+     * Every step fails differently ([WhitelistTestResult]): Shizuku
+     * state → bind → command exit code → verify. Shizuku is tried
+     * first; root is tried only if Shizuku is not granted — and only
+     * when root is already known-good or never tested yet (a denial
+     * is never re-tested, so the Magisk prompt cannot pop again on
+     * every tap). Returns [WhitelistTestResult.Success] only when
+     * the exemption is really on afterwards.
      */
-    suspend fun grantBatteryExemption(context: Context): Boolean =
+    suspend fun grantBatteryExemption(context: Context): WhitelistTestResult =
         withContext(Dispatchers.IO) {
             val pkg = context.packageName
             val command = arrayOf("cmd", "deviceidle", "whitelist", "+$pkg")
-            // Root is tested only once: if the user already denied it
-            // (lastRootAccess == false), testRootAccess() would pop the
-            // Magisk prompt again on every tap — so a denial is never
-            // re-tested here. Shizuku is tried first; root only when
-            // it is already known-good or never tested yet.
-            val ran = when {
-                shizukuState(context) == ShizukuState.GRANTED -> runViaShizuku(context, command)
-                lastRootAccess == true -> runViaSu(command)
-                lastRootAccess == null && rootPresence() == RootState.PRESENT && testRootAccess() ->
-                    runViaSu(command)
-                else -> false
+            val state = shizukuState(context)
+            if (state == ShizukuState.GRANTED) {
+                return@withContext grantViaShizuku(context, command)
             }
-            if (!ran) return@withContext false
-            PermissionChecker.isIgnoringBatteryOptimizations(context)
+            when (val rootResult = grantViaSu(context, command)) {
+                null -> when (state) {
+                    ShizukuState.NOT_INSTALLED,
+                    ShizukuState.NOT_RUNNING -> WhitelistTestResult.ShizukuNotRunning
+                    ShizukuState.NO_PERMISSION -> WhitelistTestResult.ShizukuNotGranted
+                    // Unreachable: GRANTED was handled above.
+                    ShizukuState.GRANTED -> WhitelistTestResult.ShizukuNotRunning
+                }
+                else -> rootResult
+            }
         }
 
     /**
-     * Runs one shell command through the Shizuku UserService
-     * (ShellUserService, bound with daemon(false) so it stops when
-     * the app process dies). The bind is asynchronous, so the
-     * ServiceConnection hands the binder over through a latch with
-     * the same 10-second cap as every other command here; the service
-     * is unbound again right after the single call, whatever the
-     * outcome. Any failure returns false — the caller falls back to
-     * root, then to the system battery page. Never throws.
+     * The Shizuku path, step by step: bind the UserService, run the
+     * one command, check its exit code, then verify the exemption.
+     * The service is released (destroy + unbind) whatever happens.
      */
-    private fun runViaShizuku(context: Context, command: Array<String>): Boolean {
-        if (shizukuState(context) != ShizukuState.GRANTED) return false
+    private fun grantViaShizuku(
+        context: Context,
+        command: Array<String>
+    ): WhitelistTestResult {
+        when (val bound = bindShellService(context)) {
+            is ShellBind.Failed -> return WhitelistTestResult.BindFailed(bound.reason)
+            is ShellBind.Bound -> {
+                val exitCode: Int
+                try {
+                    exitCode = bound.handle.service.runCommand(command)
+                } catch (_: Exception) {
+                    // Binder died mid-call (RemoteException and friends):
+                    // the command's outcome is unknown.
+                    exitCode = -1
+                } finally {
+                    bound.handle.release()
+                }
+                if (exitCode != 0) return WhitelistTestResult.CommandFailed(exitCode)
+                if (!PermissionChecker.isIgnoringBatteryOptimizations(context)) {
+                    return WhitelistTestResult.VerifyFailed
+                }
+                return WhitelistTestResult.Success("Shizuku")
+            }
+        }
+    }
+
+    /**
+     * The root path. Returns null when root is not available at all
+     * (no su binary, or denied before — never re-prompted), so the
+     * caller falls back to reporting the Shizuku state. Otherwise
+     * returns the step's own result: [WhitelistTestResult.NoPrivilege]
+     * when the user just denied the su prompt,
+     * [WhitelistTestResult.CommandFailed] with the su exit code (-1
+     * when su itself failed or timed out), or Success/VerifyFailed.
+     */
+    private suspend fun grantViaSu(
+        context: Context,
+        command: Array<String>
+    ): WhitelistTestResult? {
+        if (lastRootAccess == false) return null
+        if (lastRootAccess == null) {
+            if (rootPresence() != RootState.PRESENT) return null
+            // May pop the Magisk prompt — only runs from the user's tap.
+            if (!testRootAccess()) return WhitelistTestResult.NoPrivilege
+        }
+        val exitCode = runSuCommand(command)
+        if (exitCode != 0) return WhitelistTestResult.CommandFailed(exitCode)
+        if (!PermissionChecker.isIgnoringBatteryOptimizations(context)) {
+            return WhitelistTestResult.VerifyFailed
+        }
+        return WhitelistTestResult.Success("রুট")
+    }
+
+    /**
+     * Bengali diagnosis of the Shizuku path, step by step: installed?
+     * binder alive? permission? bind-only test (binds the service
+     * and releases it again — runs NO command) + its outcome, and
+     * whether the exemption is on right now. Runs on IO; never
+     * prompts, never runs a command. The bind test runs only when
+     * Shizuku is GRANTED — otherwise it reports why it was skipped.
+     */
+    suspend fun diagnoseShizuku(context: Context): String = withContext(Dispatchers.IO) {
+        val lines = ArrayList<String>()
+        val installed = isShizukuInstalled(context)
+        lines += if (installed) "Shizuku ইনস্টল: আছে ✓" else "Shizuku ইনস্টল: নেই ✗"
+        val binderAlive = try {
+            Shizuku.pingBinder()
+        } catch (_: Exception) {
+            false
+        }
+        lines += if (binderAlive) "Shizuku সার্ভার (binder): চালু আছে ✓" else "Shizuku সার্ভার (binder): বন্ধ ✗"
+        val state = shizukuState(context)
+        lines += when (state) {
+            ShizukuState.GRANTED -> "অনুমতি: দেওয়া আছে ✓"
+            ShizukuState.NO_PERMISSION -> "অনুমতি: হয়নি ✗ — Shizuku অ্যাপে Allow করো"
+            ShizukuState.NOT_RUNNING -> "অনুমতি: যাচাই করা যায়নি — সার্ভার বন্ধ"
+            ShizukuState.NOT_INSTALLED -> "অনুমতি: যাচাই করা যায়নি — ইনস্টল নেই"
+        }
+        lines += when (rootPresence()) {
+            RootState.GRANTED -> "রুট: আছে ✓"
+            RootState.PRESENT -> "রুট: আছে মনে হচ্ছে (এখনো পরীক্ষা হয়নি)"
+            RootState.NO_ACCESS -> "রুট: অনুমতি হয়নি"
+            RootState.NOT_FOUND -> "রুট: নেই"
+        }
+        if (state == ShizukuState.GRANTED) {
+            when (val bound = bindShellService(context)) {
+                is ShellBind.Bound -> {
+                    bound.handle.release()
+                    lines += "Bind পরীক্ষা (কমান্ড ছাড়া): সফল ✓ — Shizuku সার্ভিস চালু হচ্ছে"
+                }
+                is ShellBind.Failed -> {
+                    lines += "Bind পরীক্ষা (কমান্ড ছাড়া): ব্যর্থ ✗ — ${bound.reason}"
+                }
+            }
+        } else {
+            val skipReason = when (state) {
+                ShizukuState.NOT_INSTALLED -> "Shizuku ইনস্টল নেই"
+                ShizukuState.NOT_RUNNING -> "Shizuku সার্ভার বন্ধ"
+                ShizukuState.NO_PERMISSION -> "Shizuku অনুমতি হয়নি"
+                // Unreachable: GRANTED was handled above.
+                ShizukuState.GRANTED -> "অজানা কারণ"
+            }
+            lines += "Bind পরীক্ষা (কমান্ড ছাড়া): করা হয়নি — $skipReason"
+        }
+        val exempt = PermissionChecker.isIgnoringBatteryOptimizations(context)
+        lines += if (exempt) "ব্যাটারি ছাড় এখন: চালু আছে ✓" else "ব্যাটারি ছাড় এখন: বন্ধ ✗"
+        lines.joinToString("\n")
+    }
+
+    /** The app's own versionCode: Shizuku starts a fresh UserService
+     * when this changes and calls destroy() on the old one (README),
+     * so the privileged process can never keep running stale code
+     * from an older APK. BuildConfig is not generated for this app,
+     * so the versionCode is read from the PackageManager instead of
+     * being hardcoded. Falls back to 1 when it cannot be read. */
+    private fun userServiceVersion(context: Context): Int {
+        return try {
+            @Suppress("DEPRECATION")
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                info.versionCode
+            }
+        } catch (_: Exception) {
+            1
+        }
+    }
+
+    /** Outcome of one bind attempt (no command run yet). */
+    private sealed class ShellBind {
+        data class Bound(val handle: ShellServiceHandle) : ShellBind()
+        data class Failed(val reason: String) : ShellBind()
+    }
+
+    /** One bound ShellUserService, plus everything needed to release
+     * it again. */
+    private class ShellServiceHandle(
+        val service: IShellService,
+        private val args: Shizuku.UserServiceArgs,
+        private val connection: ServiceConnection
+    ) {
+        /** Best-effort release: ask the privileged process to exit
+         * first (destroy() ends in System.exit(0)), then unbind.
+         * unbindUserService alone does NOT kill the process (README),
+         * so without destroy() a shell-uid process would linger after
+         * every one-shot command. The process may already be dead —
+         * both calls are guarded. */
+        fun release() {
+            runCatching { service.destroy() }
+            runCatching { Shizuku.unbindUserService(args, connection, true) }
+        }
+    }
+
+    /**
+     * Binds ShellUserService through Shizuku — command NOT run here,
+     * so diagnoseShizuku can test the bind on its own. The bind is
+     * asynchronous, so the ServiceConnection hands the binder over
+     * through a latch with the same 10-second cap as every other
+     * command here. A timeout reports BindFailed("সময় শেষ — Shizuku
+     * সাড়া দিচ্ছে না"); a missing binder reports BindFailed too.
+     * Never throws.
+     */
+    private fun bindShellService(context: Context): ShellBind {
+        if (shizukuState(context) != ShizukuState.GRANTED) {
+            return ShellBind.Failed("Shizuku অনুমতি নেই বা সার্ভার বন্ধ")
+        }
         return try {
             val args = Shizuku.UserServiceArgs(
                 ComponentName(context.packageName, ShellUserService::class.java.name)
@@ -234,7 +438,7 @@ object ShizukuHelper {
                 .daemon(false)
                 .processNameSuffix("shellService")
                 .tag("SbaShellService")
-                .version(1)
+                .version(userServiceVersion(context))
                 .debuggable(false)
             val latch = CountDownLatch(1)
             val binderRef = AtomicReference<IBinder?>(null)
@@ -251,25 +455,47 @@ object ShizukuHelper {
             Shizuku.bindUserService(args, connection)
             val connected = latch.await(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             val binder = binderRef.get()
-            if (!connected || binder == null) {
+            if (!connected) {
                 runCatching { Shizuku.unbindUserService(args, connection, true) }
-                return false
+                return ShellBind.Failed("সময় শেষ — Shizuku সাড়া দিচ্ছে না")
             }
-            val ok = try {
-                IShellService.Stub.asInterface(binder).runCommand(command) == 0
-            } catch (_: Exception) {
-                false
+            if (binder == null) {
+                runCatching { Shizuku.unbindUserService(args, connection, true) }
+                return ShellBind.Failed("সার্ভিস যুক্ত হলো না (binder পাওয়া যায়নি)")
             }
-            runCatching { Shizuku.unbindUserService(args, connection, true) }
-            ok
+            ShellBind.Bound(
+                ShellServiceHandle(IShellService.Stub.asInterface(binder), args, connection)
+            )
         } catch (_: Exception) {
-            false
+            ShellBind.Failed("bind করতে গিয়ে ভুল হয়েছে")
         }
     }
 
-    private fun runViaSu(command: Array<String>): Boolean {
+    /** Runs one command via `su -c`, returns its exit code, or -1
+     * when su failed / timed out. Never throws. */
+    private fun runSuCommand(command: Array<String>): Int {
         // su -c takes a single command string.
-        return runCommand(arrayOf("su", "-c", command.joinToString(" "))) != null
+        return runCommandExit(arrayOf("su", "-c", command.joinToString(" ")))
+    }
+
+    /** Runs a plain command, waits at most the timeout, returns its
+     * exit code, or -1 when it failed / timed out. Both streams are
+     * drained after exit so a full pipe buffer can never block
+     * anything. Never throws. */
+    private fun runCommandExit(command: Array<String>): Int {
+        return try {
+            val process = Runtime.getRuntime().exec(command)
+            val finished = process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return -1
+            }
+            runCatching { process.inputStream.bufferedReader().readText() }
+            runCatching { process.errorStream.bufferedReader().readText() }
+            process.exitValue()
+        } catch (_: Exception) {
+            -1
+        }
     }
 
     /** Runs a plain command, waits at most the timeout, returns its

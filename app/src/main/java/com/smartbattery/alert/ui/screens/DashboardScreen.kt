@@ -265,13 +265,17 @@ fun DashboardScreen(
         ) {
             GreenButton(
                 text = "এখনই চেক করো",
-                onClick = { viewModel.refreshNow() },
+                onClick = { viewModel.checkNow() },
                 modifier = Modifier.weight(1f),
                 fontSize = 15
             )
             GreenOutlineButton(
                 text = "নোটিফিকেশন পরীক্ষা",
                 onClick = { viewModel.testNotification() },
+                // Without the permission the tap silently did nothing
+                // — a dead button. Disabled instead; the info row
+                // above already says "দেওয়া হয়নি — সেটআপে যাও".
+                enabled = notificationGranted,
                 modifier = Modifier.weight(1f),
                 fontSize = 15
             )

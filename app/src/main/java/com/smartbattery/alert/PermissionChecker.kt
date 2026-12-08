@@ -214,6 +214,10 @@ object PermissionChecker {
      * Opens the system dialog for THIS app; if the phone does not offer
      * it (some OEM builds), falls back to the optimization list page.
      * Needs the REQUEST_IGNORE_BATTERY_OPTIMIZATIONS manifest permission.
+     *
+     * Kept for compatibility — the Setup screen's battery row now uses
+     * [openBatteryDetailSettings], which puts the per-app detail page
+     * (App info → Battery saver → No restrictions) ahead of the list.
      */
     fun openIgnoreBatteryOptimizationRequest(context: Context): Boolean {
         // 1) System dialog for THIS app — this is the page the user
@@ -242,6 +246,59 @@ object PermissionChecker {
     }
 
     /**
+     * Opens the per-app BATTERY detail page for this app — the page
+     * where the user picks Battery saver → No restrictions — with the
+     * standard exemption dialog first. Chain, each step verified with
+     * resolveActivity (the [openPage] pattern) before it is tried:
+     *
+     * 1) The system exemption dialog for THIS app
+     *    (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS). On HyperOS
+     *    this dialog sometimes has no handler at all, so a failure
+     *    here is normal, not an error.
+     * 2) The per-app detail page (App info,
+     *    ACTION_APPLICATION_DETAILS_SETTINGS + package URI). On
+     *    HyperOS / MIUI this IS the battery detail page: it shows
+     *    "Battery saver" right on it, and Battery saver → No
+     *    restrictions is the MIUI-level switch the alarm needs
+     *    (separate from the standard exemption in step 1).
+     * 3) The optimization list page
+     *    (ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), with a Toast
+     *    telling the user to find this app in the list.
+     *
+     * All three fail → a Bengali Toast + one last App info attempt.
+     *
+     * No secret MIUI battery-detail intent is used: a web check found
+     * one candidate — the PowerKeeper activity
+     * (com.miui.powerkeeper / HoldApplicationsDetailActivity, with a
+     * "package_name" extra) — but it is a hard-coded component name
+     * that varies across HyperOS releases, and the standard App info
+     * page already reaches the same Battery saver screen. App info
+     * stays the primary detail page.
+     */
+    fun openBatteryDetailSettings(context: Context): Boolean {
+        // 1) System dialog for THIS app.
+        val dialog = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        if (openPage(context, dialog)) return true
+        // 2) Per-app detail page (App info) — Battery saver lives here.
+        if (tryAppDetails(context)) return true
+        // 3) The optimization list page, with a spoken instruction.
+        if (openPage(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) {
+            Toast.makeText(
+                context,
+                "লিস্ট থেকে এই অ্যাপ খুঁজে \"Don't optimize\" বাছো",
+                Toast.LENGTH_LONG
+            ).show()
+            return true
+        }
+        // Last resort: Toast + App info once more.
+        toastPageFailed(context)
+        tryAppDetails(context)
+        return false
+    }
+
+    /**
      * Opens the "manage full-screen intent" page for this app (Android 14+).
      * Below Android 14 there is no such page — nothing to open.
      */
@@ -266,11 +323,20 @@ object PermissionChecker {
 
     /** Opens this app's own settings page (App info). */
     fun openAppDetails(context: Context): Boolean {
+        if (tryAppDetails(context)) return true
+        toastPageFailed(context)
+        return false
+    }
+
+    /**
+     * App info without the Toast — the quiet step inside fallback
+     * chains ([openBatteryDetailSettings]) that toast only once, at
+     * the very end, instead of once per failed step.
+     */
+    private fun tryAppDetails(context: Context): Boolean {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)
         }
-        if (openPage(context, intent)) return true
-        toastPageFailed(context)
-        return false
+        return openPage(context, intent)
     }
 }

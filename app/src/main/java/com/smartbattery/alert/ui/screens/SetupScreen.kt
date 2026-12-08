@@ -3,12 +3,17 @@ package com.smartbattery.alert.ui.screens
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.smartbattery.alert.PermissionChecker
 import com.smartbattery.alert.ShizukuHelper
@@ -29,6 +35,7 @@ import com.smartbattery.alert.ui.components.GlowCard
 import com.smartbattery.alert.ui.components.GreenButton
 import com.smartbattery.alert.ui.components.GreenOutlineButton
 import com.smartbattery.alert.ui.components.ShieldCheckIcon
+import com.smartbattery.alert.ui.theme.ElectricGreen
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 
@@ -42,12 +49,30 @@ import rikka.shizuku.Shizuku
  * → viewModel.refreshNow), so a granted permission shows ✓ right away.
  *
  * Each row also says IN BENGALI what to tap once the system page opens
- * ("পেজ খুললে: ...") — the page opening alone was not enough, users
- * did not know which switch/button to press there. And the first
- * still-missing row is marked "এখন এই ধাপটা করো" so there is always
- * exactly one obvious next step. A page that cannot open at all no
- * longer fails silently: PermissionChecker falls back (list page, then
- * App info) and shows a Bengali Toast saying what to do by hand.
+ * — not a small hint any more, but a big, primary-coloured box titled
+ * "ওখানে গিয়ে করো:" ("পেজ খুললে: ..." is gone) — because the page
+ * opening alone was not enough, users did not know which switch/button
+ * to press there. Each instruction matches that step's real system
+ * page (notification: Allow on the dialog; battery: App info →
+ * Battery saver → No restrictions; overlay: the switch ON, plus the
+ * HyperOS pop-up Allow; full-screen: the switch ON; install: "এই উৎস
+ * থেকে অনুমতি দাও" ON). And the first still-missing row is marked
+ * "এখন এই ধাপটা করো" so there is always exactly one obvious next step.
+ * A page that cannot open at all no longer fails silently:
+ * PermissionChecker falls back (list page, then App info) and shows a
+ * Bengali Toast saying what to do by hand.
+ *
+ * Guided mode ("একে একে সব পারমিশন দাও"): one tap walks the user
+ * through the five checklist steps in order — each system page opens
+ * by itself, and coming back from a page (MainActivity.onResume →
+ * viewModel.refreshNow re-reads the statuses) opens the next still-
+ * missing one. It can never loop: it auto-opens only when (i) guided
+ * is on, (ii) at least one page was already opened this session, and
+ * (iii) the current first-missing step is different from the last
+ * step it auto-opened. It stops when everything is done, when the
+ * user taps "থামাও", or when "ড্যাশবোর্ডে যাও" is tapped. All guided
+ * state lives in this screen (remember + LaunchedEffect); the Shizuku
+ * step is NOT part of guided mode — it is optional and separate.
  *
  * This screen is NOT first-launch-only: MainActivity shows it again on
  * every launch while any checklist permission is still missing (the
@@ -96,6 +121,58 @@ fun SetupScreen(
         canInstallUnknownApps
     )
     val nextIndex = rowStates.indexOfFirst { !it }
+    // Guided mode state — all of it lives in this screen, nothing in
+    // MainActivity or the ViewModel. See the LaunchedEffect below for
+    // the loop guard.
+    var guidedRunning by remember { mutableStateOf(false) }
+    var guidedOpenedCount by remember { mutableStateOf(0) }
+    var lastAutoOpenedIndex by remember { mutableStateOf<Int?>(null) }
+    var guidedStatus by remember { mutableStateOf<String?>(null) }
+    val stepNames = listOf(
+        "নোটিফিকেশন",
+        "ব্যাটারি অপটিমাইজেশন ছাড়",
+        "অন্য অ্যাপের উপরে দেখাও",
+        "ফুল-স্ক্রিন নোটিফিকেশন",
+        "অজানা অ্যাপ ইনস্টল"
+    )
+    // One opener per checklist row, in the same order as rowStates —
+    // the row buttons below and the guided flow both use this list, so
+    // a tap and an auto-open always open the same page.
+    val stepOpeners: List<() -> Unit> = listOf(
+        { onRequestNotificationPermission() },
+        { PermissionChecker.openBatteryDetailSettings(context) },
+        { PermissionChecker.openOverlaySettings(context) },
+        { PermissionChecker.openFullScreenIntentSettings(context) },
+        { PermissionChecker.openUnknownSourcesSettings(context) }
+    )
+    fun openStep(index: Int) {
+        guidedOpenedCount++
+        guidedStatus = "এখন ${index + 1} নম্বর ধাপ খুলছে… — ${stepNames[index]}"
+        stepOpeners[index]()
+    }
+    // Guided auto-open. Fires when guidedRunning flips on or when
+    // nextIndex changes (a return from a settings page re-reads the
+    // statuses via MainActivity.onResume → viewModel.refreshNow, so a
+    // granted step moves nextIndex forward). Loop guard — auto-open
+    // ONLY when all three hold:
+    // (i) guided is on, (ii) at least one page was already opened
+    // this session, (iii) the current first-missing step is different
+    // from the last step this flow auto-opened. A user who comes back
+    // WITHOUT granting leaves nextIndex == lastAutoOpenedIndex, so
+    // nothing re-opens — no loop, no page spam. When nothing is left,
+    // the flow stops itself.
+    LaunchedEffect(guidedRunning, nextIndex) {
+        if (!guidedRunning) return@LaunchedEffect
+        if (nextIndex == -1) {
+            guidedRunning = false
+            guidedStatus = "সব ধাপ শেষ ✓ — ড্যাশবোর্ডে যাও"
+            return@LaunchedEffect
+        }
+        if (guidedOpenedCount > 0 && lastAutoOpenedIndex != nextIndex) {
+            lastAutoOpenedIndex = nextIndex
+            openStep(nextIndex)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -120,6 +197,47 @@ fun SetupScreen(
                 "কোনোটা না দিলেও অ্যাপ চলবে, শুধু ওই কাজটা হবে না।",
             style = MaterialTheme.typography.bodyMedium
         )
+        // Guided mode: one tap walks through all five checklist steps
+        // in order. The Shizuku step (below) is NOT part of this flow.
+        GlowCard {
+            Text("একে একে সব পারমিশন দাও", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "একবার চালু করলে প্রতিটা ধাপের পেজ নিজে থেকে খুলবে — তুমি " +
+                    "শুধু ওখানে গিয়ে বড় বাক্সে লেখা কাজটা করবে, তারপর ফিরে " +
+                    "আসবে; পরের ধাপের পেজ নিজে খুলে যাবে।",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (guidedStatus != null) {
+                Text(
+                    guidedStatus!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (guidedRunning) {
+                GreenButton(
+                    text = "থামাও",
+                    danger = true,
+                    onClick = {
+                        guidedRunning = false
+                        guidedStatus = "থামানো হয়েছে — বাকি ধাপগুলো নিজে করো"
+                    }
+                )
+            } else {
+                GreenButton(
+                    text = "একে একে সব পারমিশন দাও",
+                    onClick = {
+                        if (nextIndex == -1) {
+                            guidedStatus = "সব ধাপ শেষ ✓ — ড্যাশবোর্ডে যাও"
+                            return@GreenButton
+                        }
+                        guidedRunning = true
+                        lastAutoOpenedIndex = nextIndex
+                        openStep(nextIndex)
+                    }
+                )
+            }
+        }
         PermissionChecklistItem(
             title = "১. নোটিফিকেশন",
             why = "অ্যালার্ম আর সতর্কতা দেখাতে লাগবে — না দিলে কিছুই দেখতে পারবে না।",
@@ -127,7 +245,7 @@ fun SetupScreen(
             button = "অনুমতি দাও",
             doThis = "ডায়ালগে Allow / অনুমতি দাও চাপো",
             isNext = nextIndex == 0,
-            onClick = onRequestNotificationPermission
+            onClick = { stepOpeners[0]() }
         )
         PermissionChecklistItem(
             title = "২. ব্যাটারি অপটিমাইজেশন ছাড়",
@@ -135,10 +253,10 @@ fun SetupScreen(
                 "Recent থেকে অ্যাপ কাটলেও (swipe) অ্যালার্ম চলতে এটা চালু থাকতেই হবে।",
             granted = batteryExempt,
             button = "ছাড় দাও",
-            doThis = "ডায়ালগে Allow চাপো; ডায়ালগ না এলে লিস্ট থেকে এই অ্যাপ " +
-                "খুঁজে \"Don't optimize\" বাছো",
+            doThis = "App info খুলবে → Battery saver চাপো → No restrictions বাছো " +
+                "(ডায়ালগ এলে Allow চাপো)",
             isNext = nextIndex == 1,
-            onClick = { PermissionChecker.openIgnoreBatteryOptimizationRequest(context) }
+            onClick = { stepOpeners[1]() }
         )
         PermissionChecklistItem(
             title = "৩. অন্য অ্যাপের উপরে দেখাও",
@@ -146,9 +264,10 @@ fun SetupScreen(
                 "বিশেষ করে Xiaomi HyperOS / MIUI ফোনে এটা ছাড়া অ্যালার্ম স্ক্রিন আসে না।",
             granted = overlayGranted,
             button = "সেটিংস খুলো",
-            doThis = "পেজে \"অন্য অ্যাপের উপরে দেখাও\" সুইচ ON করো",
+            doThis = "\"অন্য অ্যাপের উপরে দেখাও\" সুইচ ON করো — HyperOS পপ-আপ " +
+                "এলে Allow চাপো",
             isNext = nextIndex == 2,
-            onClick = { PermissionChecker.openOverlaySettings(context) },
+            onClick = { stepOpeners[2]() },
             // HyperOS needs TWO switches on, not one: the standard
             // "Display over other apps" page AND the MIUI-level
             // "Show pop-up windows" (পপ-আপ উইন্ডো দেখাও) under App
@@ -177,9 +296,9 @@ fun SetupScreen(
             granted = fullScreenIntentAllowed,
             notNeeded = !fullScreenNeeded,
             button = if (fullScreenNeeded) "সেটিংস খুলো" else null,
-            doThis = if (fullScreenNeeded) "পেজে সুইচ ON করো" else null,
+            doThis = if (fullScreenNeeded) "\"ফুল-স্ক্রিন নোটিফিকেশন\" সুইচ ON করো" else null,
             isNext = nextIndex == 3,
-            onClick = { PermissionChecker.openFullScreenIntentSettings(context) }
+            onClick = { stepOpeners[3]() }
         )
         PermissionChecklistItem(
             title = "৫. অজানা অ্যাপ ইনস্টল",
@@ -188,7 +307,7 @@ fun SetupScreen(
             button = "সেটিংস খুলো",
             doThis = "পেজে \"এই উৎস থেকে অনুমতি দাও\" ON করো",
             isNext = nextIndex == 4,
-            onClick = { PermissionChecker.openUnknownSourcesSettings(context) }
+            onClick = { stepOpeners[4]() }
         )
         ShizukuStep(
             batteryExempt = batteryExempt,
@@ -234,7 +353,13 @@ fun SetupScreen(
                 "না, কিছু ইনস্টল করা হয় না।",
             style = MaterialTheme.typography.labelMedium
         )
-        GreenButton(text = "ড্যাশবোর্ডে যাও", onClick = onDone)
+        GreenButton(
+            text = "ড্যাশবোর্ডে যাও",
+            onClick = {
+                guidedRunning = false
+                onDone()
+            }
+        )
     }
 }
 
@@ -251,6 +376,15 @@ fun SetupScreen(
  * হয়েছে ✓" only shows when the exemption is really on. The root
  * access test (`su -c id`) runs only on a tap, never on its own,
  * because it can pop the Magisk prompt.
+ *
+ * The grant returns a WhitelistTestResult, not a Boolean: Success,
+ * NoPrivilege, BindFailed, CommandFailed, VerifyFailed,
+ * ShizukuNotRunning, ShizukuNotGranted — each with a Bengali
+ * message() shown as the result line. "পরীক্ষা করো" runs the same
+ * grant and shows its message; "অটো ছাড় দাও" does the same and
+ * flips the battery row to ✓ on Success. A diagnosis line
+ * (diagnoseShizuku) shows the Shizuku path's current state in
+ * Bengali, refreshed with every snapshot.
  */
 @Composable
 private fun ShizukuStep(
@@ -262,11 +396,16 @@ private fun ShizukuStep(
     var privState by remember { mutableStateOf<ShizukuHelper.PrivilegeState?>(null) }
     var privBusy by remember { mutableStateOf(false) }
     var privNote by remember { mutableStateOf<String?>(null) }
+    // Bengali diagnosis of the Shizuku path right now (from
+    // ShizukuHelper.diagnoseShizuku) — refreshed together with the
+    // privilege snapshot, so it never goes stale.
+    var diagnosis by remember { mutableStateOf<String?>(null) }
 
     fun refreshPriv() {
         scope.launch {
             privBusy = true
             privState = ShizukuHelper.snapshot(context)
+            diagnosis = ShizukuHelper.diagnoseShizuku(context)
             privBusy = false
         }
     }
@@ -274,6 +413,7 @@ private fun ShizukuStep(
     LaunchedEffect(Unit) {
         privBusy = true
         privState = ShizukuHelper.snapshot(context)
+        diagnosis = ShizukuHelper.diagnoseShizuku(context)
         privBusy = false
     }
     // The Shizuku Allow dialog answers through this listener — when
@@ -319,6 +459,9 @@ private fun ShizukuStep(
         )
         Text(shizukuText, style = MaterialTheme.typography.bodyMedium)
         Text(rootText, style = MaterialTheme.typography.bodyMedium)
+        if (diagnosis != null) {
+            Text(diagnosis!!, style = MaterialTheme.typography.bodyMedium)
+        }
         if (privNote != null) {
             Text(
                 privNote!!,
@@ -378,7 +521,13 @@ private fun ShizukuStep(
                 }
             )
         }
-        // Privilege available → the one-tap auto grant.
+        // Privilege available → the one-tap auto grant. The grant now
+        // returns a WhitelistTestResult (not a Boolean): every outcome
+        // — Success, NoPrivilege, BindFailed, CommandFailed,
+        // VerifyFailed, ShizukuNotRunning, ShizukuNotGranted — carries
+        // its own Bengali message() shown to the user. "পরীক্ষা করো"
+        // runs the same grant and shows the result: it really grants,
+        // so on Success the battery row flips to ✓ here too.
         val canAuto = shizuku == ShizukuHelper.ShizukuState.GRANTED ||
             root == ShizukuHelper.RootState.GRANTED
         if (canAuto && !privBusy) {
@@ -394,19 +543,34 @@ private fun ShizukuStep(
                     onClick = {
                         scope.launch {
                             privBusy = true
-                            val ok = ShizukuHelper.grantBatteryExemption(context)
-                            if (ok) {
+                            val result = ShizukuHelper.grantBatteryExemption(context)
+                            privNote = result.message()
+                            if (result is ShizukuHelper.WhitelistTestResult.Success) {
                                 onAutoGranted()
-                                privNote = "অটো চালু হয়েছে ✓ — ব্যাটারি-অপটিমাইজেশন ছাড় দেওয়া হয়েছে"
-                            } else {
-                                privNote = "হয়নি — ২ নম্বর ধাপ থেকে সিস্টেম পেজে গিয়ে করো"
                             }
                             privState = ShizukuHelper.snapshot(context)
+                            diagnosis = ShizukuHelper.diagnoseShizuku(context)
                             privBusy = false
                         }
                     }
                 )
             }
+            GreenOutlineButton(
+                text = "পরীক্ষা করো",
+                onClick = {
+                    scope.launch {
+                        privBusy = true
+                        val result = ShizukuHelper.grantBatteryExemption(context)
+                        privNote = result.message()
+                        if (result is ShizukuHelper.WhitelistTestResult.Success) {
+                            onAutoGranted()
+                        }
+                        privState = ShizukuHelper.snapshot(context)
+                        diagnosis = ShizukuHelper.diagnoseShizuku(context)
+                        privBusy = false
+                    }
+                }
+            )
         }
         // Neither Shizuku nor root → offer to install Shizuku.
         if (shizuku == ShizukuHelper.ShizukuState.NOT_INSTALLED &&
@@ -421,8 +585,9 @@ private fun ShizukuStep(
 }
 
 /** One checklist row: why (Bengali), live ✓ status, what to tap on the
- * system page ("পেজ খুললে: ..."), and the button that opens the exact
- * system page.
+ * system page (a big primary-coloured "ওখানে গিয়ে করো:" box, shown
+ * only while the step is still missing), and the button that opens the
+ * exact system page.
  *
  * "attempted" is remembered per row: once the user has tapped the
  * button and come back from the settings page, a still-missing
@@ -471,12 +636,36 @@ private fun PermissionChecklistItem(
             color = if (granted || notNeeded) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.error
         )
+        // The "what to tap on the page" instruction is a BIG,
+        // primary-coloured box — not a small hint line. It shows only
+        // while the step is still missing, and its text matches that
+        // step's real system page.
         if (!granted && !notNeeded && doThis != null) {
-            Text(
-                "পেজ খুললে: $doThis",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        ElectricGreen.copy(alpha = 0.12f),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .border(1.5.dp, ElectricGreen, RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "ওখানে গিয়ে করো:",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        doThis,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
         if (!granted && !notNeeded && extraHint != null) {
             Text(
