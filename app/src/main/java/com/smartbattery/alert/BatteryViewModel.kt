@@ -27,6 +27,20 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     private val _chargingEstimate = MutableStateFlow<ChargingEstimate>(ChargingEstimate.NotCharging)
     val chargingEstimate: StateFlow<ChargingEstimate> = _chargingEstimate
 
+    /** Finished charging sessions, newest first. */
+    val history: StateFlow<List<ChargeSession>> = repository.chargeHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _updateAvailable = MutableStateFlow<UpdateInfo?>(null)
+    val updateAvailable: StateFlow<UpdateInfo?> = _updateAvailable
+
+    /** Last update-check result, in Bengali (shown in Settings). */
+    private val _updateCheckStatus = MutableStateFlow<String?>(null)
+    val updateCheckStatus: StateFlow<String?> = _updateCheckStatus
+
+    private val _updateDownloadState = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
+    val updateDownloadState: StateFlow<UpdateDownloadState> = _updateDownloadState
+
     /** Level samples (time + %) kept only while charging, for the ETA rate. */
     private val chargeSamples = ArrayDeque<Pair<Long, Int>>()
 
@@ -38,6 +52,34 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     )
     val notificationPermission: StateFlow<Boolean> = _notificationPermission
 
+    /**
+     * True once the first-launch permission checklist was shown and
+     * dismissed. Null until DataStore has loaded — MainActivity waits
+     * for a real value instead of treating "not loaded yet" as false.
+     */
+    val setupDone: StateFlow<Boolean?> = repository.setupDone
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** Live permission states for the Setup checklist (re-checked in refreshNow). */
+    private val _batteryOptimizationExempt = MutableStateFlow(
+        PermissionChecker.isIgnoringBatteryOptimizations(application.applicationContext)
+    )
+    val batteryOptimizationExempt: StateFlow<Boolean> = _batteryOptimizationExempt
+
+    private val _fullScreenIntentAllowed = MutableStateFlow(
+        PermissionChecker.canUseFullScreenIntent(application.applicationContext)
+    )
+    val fullScreenIntentAllowed: StateFlow<Boolean> = _fullScreenIntentAllowed
+
+    private val _canInstallUnknownApps = MutableStateFlow(
+        PermissionChecker.canInstallUnknownApps(application.applicationContext)
+    )
+    val canInstallUnknownApps: StateFlow<Boolean> = _canInstallUnknownApps
+
+    fun setSetupDone() {
+        viewModelScope.launch { repository.setSetupDone(true) }
+    }
+
     /** Dynamic receiver: ACTION_BATTERY_CHANGED is sticky and only works this way. */
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -46,6 +88,10 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 _battery.value = info
                 updateEstimate(info)
                 BatteryAlertEngine.handleReading(context.applicationContext, info)
+                BatteryWidgetProvider.updateAll(context.applicationContext, info)
+                viewModelScope.launch {
+                    ChargeSessionTracker.onReading(context.applicationContext, info)
+                }
             }
         }
     }
@@ -55,6 +101,9 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         application.applicationContext.registerReceiver(batteryReceiver, filter)
         refreshNow()
         NotificationHelper.createChannels(application.applicationContext)
+        // Auto-check for an app update once per launch (silent when
+        // offline or up to date — no tracking, just one version.json GET).
+        checkForUpdate(manual = false)
         viewModelScope.launch {
             // Follow the real settings: if the user turns backup checking
             // off, the work must be cancelled even without another tap.
@@ -63,6 +112,14 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                     application.applicationContext,
                     current
                 )
+                // WiFi connection alerts need the NetworkCallback alive:
+                // register it in Smart Event Mode, unregister it in
+                // Background OFF mode (which promises no automatic checks).
+                if (current.mode == OperatingMode.SMART_EVENT) {
+                    ConnectionMonitor.register(application.applicationContext)
+                } else {
+                    ConnectionMonitor.unregister(application.applicationContext)
+                }
             }
         }
     }
@@ -71,6 +128,7 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         runCatching {
             getApplication<Application>().applicationContext.unregisterReceiver(batteryReceiver)
         }
+        ConnectionMonitor.unregister(getApplication<Application>().applicationContext)
         super.onCleared()
     }
 
@@ -80,9 +138,22 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         if (info != null) {
             _battery.value = info
             updateEstimate(info)
+            BatteryWidgetProvider.updateAll(getApplication(), info)
+            viewModelScope.launch {
+                ChargeSessionTracker.onReading(getApplication(), info)
+            }
         }
         _notificationPermission.value =
             NotificationHelper.hasPermission(getApplication())
+        // Permission states are re-checked every time the app comes back
+        // to the foreground — so returning from a system settings page
+        // shows ✓ on the Setup checklist right away.
+        _batteryOptimizationExempt.value =
+            PermissionChecker.isIgnoringBatteryOptimizations(getApplication())
+        _fullScreenIntentAllowed.value =
+            PermissionChecker.canUseFullScreenIntent(getApplication())
+        _canInstallUnknownApps.value =
+            PermissionChecker.canInstallUnknownApps(getApplication())
         _alarmPlaying.value = AlarmManagerHelper.isPlaying
     }
 
@@ -149,6 +220,10 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repository.setThreshold(setting) }
     }
 
+    fun setConnectionAlert(setting: ConnectionAlertSetting) {
+        viewModelScope.launch { repository.setConnectionAlert(setting) }
+    }
+
     fun setAlarmSound(enabled: Boolean) {
         viewModelScope.launch { repository.setAlarmSound(enabled) }
     }
@@ -163,6 +238,80 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
 
     fun setCustomPercent(percent: Int) {
         viewModelScope.launch { repository.setCustomPercent(percent) }
+    }
+
+    fun setOverheat(setting: OverheatSetting) {
+        viewModelScope.launch { repository.setOverheat(setting) }
+    }
+
+    fun setVoiceAnnounce(enabled: Boolean) {
+        viewModelScope.launch { repository.setVoiceAnnounce(enabled) }
+    }
+
+    fun setRepeatFullReminder(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setRepeatFullReminder(enabled)
+            if (!enabled) {
+                AlarmManagerHelper.cancelFullReminder(getApplication())
+            }
+        }
+    }
+
+    fun testVoice() {
+        VoiceAnnouncer.test(getApplication())
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch { repository.clearChargeHistory() }
+    }
+
+    /** Checks menarul.cc.cd for a newer version. Silent when up to date or offline. */
+    fun checkForUpdate(manual: Boolean) {
+        viewModelScope.launch {
+            if (manual) _updateCheckStatus.value = "চেক করা হচ্ছে…"
+            when (val result = AppUpdater.check(getApplication())) {
+                is UpdateCheckResult.Available -> {
+                    _updateAvailable.value = result.info
+                    _updateCheckStatus.value = "নতুন ভার্সন পাওয়া গেছে: ${result.info.versionName}"
+                }
+                UpdateCheckResult.NoUpdate -> {
+                    _updateCheckStatus.value = "তুমি লেটেস্ট ভার্সনে আছো"
+                }
+                UpdateCheckResult.CheckFailed -> {
+                    _updateCheckStatus.value = "চেক করা যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করো"
+                }
+            }
+        }
+    }
+
+    fun dismissUpdate() {
+        _updateAvailable.value = null
+    }
+
+    /** Downloads the available update and opens the system install prompt. */
+    fun downloadAndInstallUpdate() {
+        val info = _updateAvailable.value ?: return
+        viewModelScope.launch {
+            val context = getApplication<Application>().applicationContext
+            _updateDownloadState.value = UpdateDownloadState.Downloading
+            if (!AppUpdater.canInstallUnknown(context)) {
+                _updateDownloadState.value =
+                    UpdateDownloadState.Failed("ইনস্টল অনুমতি নেই — সেটিংসে গিয়ে চালু করো")
+                AppUpdater.openUnknownSourcesSettings(context)
+                return@launch
+            }
+            val file = AppUpdater.downloadApk(context, info.apkUrl)
+            if (file == null) {
+                _updateDownloadState.value =
+                    UpdateDownloadState.Failed("ডাউনলোড হয়নি — আবার চেষ্টা করো")
+                return@launch
+            }
+            _updateDownloadState.value = UpdateDownloadState.Idle
+            runCatching { AppUpdater.installApk(context, file) }.onFailure {
+                _updateDownloadState.value =
+                    UpdateDownloadState.Failed("ইনস্টল খোলা যায়নি")
+            }
+        }
     }
 
     fun testNotification() {

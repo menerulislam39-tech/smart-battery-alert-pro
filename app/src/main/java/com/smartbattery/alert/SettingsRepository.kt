@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "smart_battery_alert")
@@ -24,6 +25,39 @@ data class ThresholdSetting(
     val vibration: Boolean
 )
 
+/** One connection alert (e.g. charger disconnected) with its own switches. */
+data class ConnectionAlertSetting(
+    val id: String,
+    val enabled: Boolean,
+    val notification: Boolean,
+    val alarm: Boolean,
+    val vibration: Boolean
+) {
+    companion object {
+        const val CHARGER_DISCONNECTED = "charger_disconnected"
+        const val WIFI_DISCONNECTED = "wifi_disconnected"
+        const val WIFI_CONNECTED = "wifi_connected"
+        val ALL_IDS = listOf(CHARGER_DISCONNECTED, WIFI_DISCONNECTED, WIFI_CONNECTED)
+    }
+}
+
+/** Overheat alert (fixed 40°C threshold, re-arms below 38°C) with its own switches. */
+data class OverheatSetting(
+    val enabled: Boolean,
+    val notification: Boolean,
+    val alarm: Boolean,
+    val vibration: Boolean
+) {
+    companion object {
+        fun defaults() = OverheatSetting(
+            enabled = true,
+            notification = true,
+            alarm = true,
+            vibration = true
+        )
+    }
+}
+
 data class AppSettings(
     val mode: OperatingMode,
     val backupChecking: Boolean,
@@ -31,10 +65,25 @@ data class AppSettings(
     val alarmToneUri: String?,
     val vibration: Boolean,
     val customPercent: Int,
-    val thresholds: List<ThresholdSetting>
+    val thresholds: List<ThresholdSetting>,
+    val connectionAlerts: List<ConnectionAlertSetting>,
+    val overheat: OverheatSetting,
+    /** Speak threshold alerts out loud in Bengali (TextToSpeech). */
+    val voiceAnnounce: Boolean,
+    /** Re-remind every 5 minutes while the charger stays in at 100%. */
+    val repeatFullReminder: Boolean
 ) {
     companion object {
         val DEFAULT_PERCENTS = listOf(100, 95, 90, 80, 70, 60, 50, 30, 20, 15, 10)
+        fun defaultConnectionAlert(id: String) = when (id) {
+            ConnectionAlertSetting.CHARGER_DISCONNECTED ->
+                ConnectionAlertSetting(id, enabled = true, notification = true, alarm = true, vibration = true)
+            ConnectionAlertSetting.WIFI_DISCONNECTED ->
+                ConnectionAlertSetting(id, enabled = true, notification = true, alarm = false, vibration = true)
+            ConnectionAlertSetting.WIFI_CONNECTED ->
+                ConnectionAlertSetting(id, enabled = true, notification = true, alarm = false, vibration = true)
+            else -> ConnectionAlertSetting(id, enabled = false, notification = true, alarm = false, vibration = true)
+        }
         fun defaults() = AppSettings(
             mode = OperatingMode.SMART_EVENT,
             backupChecking = true,
@@ -47,16 +96,25 @@ data class AppSettings(
                     percent = it,
                     enabled = it == 100 || it == 20 || it == 15 || it == 10,
                     notification = true,
-                    alarm = it == 100,
+                    // 100% always rings; 10% also rings by default so a
+                    // nearly-dead phone is heard, not just seen.
+                    alarm = it == 100 || it == 10,
                     vibration = true
                 )
-            }
+            },
+            connectionAlerts = ConnectionAlertSetting.ALL_IDS.map { defaultConnectionAlert(it) },
+            overheat = OverheatSetting.defaults(),
+            voiceAnnounce = false,
+            repeatFullReminder = true
         )
     }
 
     fun thresholdFor(percent: Int): ThresholdSetting? =
         thresholds.firstOrNull { it.percent == percent }
             ?: if (percent == customPercent) ThresholdSetting(percent, true, true, percent == 100, true) else null
+
+    fun connectionAlertFor(id: String): ConnectionAlertSetting? =
+        connectionAlerts.firstOrNull { it.id == id }
 }
 
 class SettingsRepository(private val context: Context) {
@@ -73,6 +131,26 @@ class SettingsRepository(private val context: Context) {
         fun notification(p: Int) = booleanPreferencesKey("t_${p}_notification")
         fun alarm(p: Int) = booleanPreferencesKey("t_${p}_alarm")
         fun vibration(p: Int) = booleanPreferencesKey("t_${p}_vibration")
+        fun connEnabled(id: String) = booleanPreferencesKey("c_${id}_enabled")
+        fun connNotification(id: String) = booleanPreferencesKey("c_${id}_notification")
+        fun connAlarm(id: String) = booleanPreferencesKey("c_${id}_alarm")
+        fun connVibration(id: String) = booleanPreferencesKey("c_${id}_vibration")
+        val OVERHEAT_ENABLED = booleanPreferencesKey("oh_enabled")
+        val OVERHEAT_NOTIFICATION = booleanPreferencesKey("oh_notification")
+        val OVERHEAT_ALARM = booleanPreferencesKey("oh_alarm")
+        val OVERHEAT_VIBRATION = booleanPreferencesKey("oh_vibration")
+        /** True while an overheat episode is already alerted (re-arms below 38°C). */
+        val OVERHEAT_FIRED = booleanPreferencesKey("oh_fired")
+        val VOICE_ANNOUNCE = booleanPreferencesKey("voice_announce")
+        val REPEAT_FULL_REMINDER = booleanPreferencesKey("repeat_full_reminder")
+        /** Finished sessions, newest last: "startMs|startPct|endMs|endPct;...". Max 30. */
+        val HISTORY = stringPreferencesKey("charge_history")
+        /** Open session, if charging: "startMs|startPct". Absent = no open session. */
+        val SESSION_START = stringPreferencesKey("charge_session_start")
+        /** Last known WiFi+internet state ("on"/"off"); absent = never checked yet. */
+        val LAST_WIFI_STATE = stringPreferencesKey("last_wifi_state")
+        /** True once the first-launch permission checklist was shown and dismissed. */
+        val SETUP_DONE = booleanPreferencesKey("setup_done")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -98,7 +176,28 @@ class SettingsRepository(private val context: Context) {
                     alarm = prefs[Keys.alarm(p)] ?: d.alarm,
                     vibration = prefs[Keys.vibration(p)] ?: d.vibration
                 )
-            }
+            },
+            connectionAlerts = ConnectionAlertSetting.ALL_IDS.map { id ->
+                val d = AppSettings.defaultConnectionAlert(id)
+                ConnectionAlertSetting(
+                    id = id,
+                    enabled = prefs[Keys.connEnabled(id)] ?: d.enabled,
+                    notification = prefs[Keys.connNotification(id)] ?: d.notification,
+                    alarm = prefs[Keys.connAlarm(id)] ?: d.alarm,
+                    vibration = prefs[Keys.connVibration(id)] ?: d.vibration
+                )
+            },
+            overheat = run {
+                val d = OverheatSetting.defaults()
+                OverheatSetting(
+                    enabled = prefs[Keys.OVERHEAT_ENABLED] ?: d.enabled,
+                    notification = prefs[Keys.OVERHEAT_NOTIFICATION] ?: d.notification,
+                    alarm = prefs[Keys.OVERHEAT_ALARM] ?: d.alarm,
+                    vibration = prefs[Keys.OVERHEAT_VIBRATION] ?: d.vibration
+                )
+            },
+            voiceAnnounce = prefs[Keys.VOICE_ANNOUNCE] ?: defaults.voiceAnnounce,
+            repeatFullReminder = prefs[Keys.REPEAT_FULL_REMINDER] ?: defaults.repeatFullReminder
         )
     }
 
@@ -135,6 +234,115 @@ class SettingsRepository(private val context: Context) {
             it[Keys.alarm(setting.percent)] = setting.alarm
             it[Keys.vibration(setting.percent)] = setting.vibration
         }
+    }
+
+    suspend fun setConnectionAlert(setting: ConnectionAlertSetting) {
+        context.dataStore.edit {
+            it[Keys.connEnabled(setting.id)] = setting.enabled
+            it[Keys.connNotification(setting.id)] = setting.notification
+            it[Keys.connAlarm(setting.id)] = setting.alarm
+            it[Keys.connVibration(setting.id)] = setting.vibration
+        }
+    }
+
+    suspend fun setOverheat(setting: OverheatSetting) {
+        context.dataStore.edit {
+            it[Keys.OVERHEAT_ENABLED] = setting.enabled
+            it[Keys.OVERHEAT_NOTIFICATION] = setting.notification
+            it[Keys.OVERHEAT_ALARM] = setting.alarm
+            it[Keys.OVERHEAT_VIBRATION] = setting.vibration
+        }
+    }
+
+    suspend fun setVoiceAnnounce(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VOICE_ANNOUNCE] = enabled }
+    }
+
+    suspend fun setRepeatFullReminder(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.REPEAT_FULL_REMINDER] = enabled }
+    }
+
+    /** True once the first-launch permission checklist was shown and dismissed. */
+    val setupDone: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.SETUP_DONE] ?: false
+    }
+
+    suspend fun setSetupDone(done: Boolean) {
+        context.dataStore.edit { it[Keys.SETUP_DONE] = done }
+    }
+
+    /** True while an overheat episode is already alerted. */
+    val overheatFired: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.OVERHEAT_FIRED] ?: false
+    }
+
+    suspend fun setOverheatFired(fired: Boolean) {
+        context.dataStore.edit { it[Keys.OVERHEAT_FIRED] = fired }
+    }
+
+    /** Finished charging sessions, newest first. */
+    val chargeHistory: Flow<List<ChargeSession>> = context.dataStore.data.map { prefs ->
+        parseHistory(prefs[Keys.HISTORY].orEmpty()).sortedByDescending { it.startMs }
+    }
+
+    /** True when a charging session is open (charger plugged in). */
+    suspend fun hasOpenChargeSession(): Boolean {
+        val prefs = context.dataStore.data.first()
+        return prefs[Keys.SESSION_START] != null
+    }
+
+    /** Opens a session, unless one is already open. */
+    suspend fun startChargeSession(nowMs: Long, levelPercent: Int) {
+        context.dataStore.edit {
+            if (it[Keys.SESSION_START] == null) {
+                it[Keys.SESSION_START] = "$nowMs|$levelPercent"
+            }
+        }
+    }
+
+    /** Closes the open session and appends it to the history (last 30 kept). */
+    suspend fun endChargeSession(nowMs: Long, levelPercent: Int) {
+        context.dataStore.edit {
+            val start = it[Keys.SESSION_START] ?: return@edit
+            val parts = start.split("|")
+            val startMs = parts.getOrNull(0)?.toLongOrNull() ?: return@edit
+            val startPercent = parts.getOrNull(1)?.toIntOrNull() ?: return@edit
+            val sessions = parseHistory(it[Keys.HISTORY].orEmpty()).toMutableList()
+            sessions += ChargeSession(startMs, startPercent, nowMs, levelPercent)
+            it[Keys.HISTORY] = sessions.takeLast(30).joinToString(";") { s ->
+                "${s.startMs}|${s.startPercent}|${s.endMs}|${s.endPercent}"
+            }
+            it.remove(Keys.SESSION_START)
+        }
+    }
+
+    suspend fun clearChargeHistory() {
+        context.dataStore.edit { it.remove(Keys.HISTORY) }
+    }
+
+    private fun parseHistory(raw: String): List<ChargeSession> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(";").mapNotNull { entry ->
+            val parts = entry.split("|")
+            val startMs = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+            val startPercent = parts.getOrNull(1)?.toIntOrNull() ?: return@mapNotNull null
+            val endMs = parts.getOrNull(2)?.toLongOrNull() ?: return@mapNotNull null
+            val endPercent = parts.getOrNull(3)?.toIntOrNull() ?: return@mapNotNull null
+            ChargeSession(startMs, startPercent, endMs, endPercent)
+        }
+    }
+
+    /** Last known WiFi+internet state, or null if never checked yet. */
+    val lastWifiState: Flow<Boolean?> = context.dataStore.data.map { prefs ->
+        when (prefs[Keys.LAST_WIFI_STATE]) {
+            "on" -> true
+            "off" -> false
+            else -> null
+        }
+    }
+
+    suspend fun setLastWifiState(connected: Boolean) {
+        context.dataStore.edit { it[Keys.LAST_WIFI_STATE] = if (connected) "on" else "off" }
     }
 
     /** Thresholds already alerted in the current charging cycle, persisted so a restart cannot re-fire them. */

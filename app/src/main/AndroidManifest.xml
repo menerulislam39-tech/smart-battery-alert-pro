@@ -4,6 +4,9 @@
 
     <!-- Notifications for battery alerts (runtime permission on Android 13+). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lets the Setup checklist ask the system to let this app ignore
+         battery optimizations (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Re-arm the backup check and clear the fired-alert state after reboot. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Short-lived foreground service, ONLY while the alarm is ringing. -->
@@ -12,6 +15,17 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Full-screen alarm screen over the lock screen (Android 14+). -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Read WiFi / network state for the connection alerts (normal
+         permissions — no runtime prompt). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- In-app updater ONLY: one GET of version.json on menarul.cc.cd
+         plus the APK download. No tracking, no analytics, no account.
+         The app never sends anything anywhere. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Lets the updater open the system install prompt for the
+         downloaded APK. Android asks the user on first use. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="true"
@@ -64,6 +78,30 @@
             android:name=".AlarmService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Home-screen widget: big battery % + charging status. -->
+        <receiver
+            android:name=".BatteryWidgetProvider"
+            android:exported="false"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/battery_widget_info" />
+        </receiver>
+
+        <!-- Shares the downloaded update APK with the system installer. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <provider
             android:name="androidx.startup.InitializationProvider"

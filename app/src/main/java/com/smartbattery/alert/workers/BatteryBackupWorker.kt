@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.smartbattery.alert.BatteryAlertEngine
 import com.smartbattery.alert.BatteryManagerHelper
+import com.smartbattery.alert.ConnectionAlertEngine
 import com.smartbattery.alert.SettingsRepository
 import kotlinx.coroutines.flow.first
 
@@ -24,6 +25,10 @@ class BatteryBackupWorker(
         val info = BatteryManagerHelper.readCurrent(applicationContext) ?: return Result.success()
         val settings = SettingsRepository(applicationContext).settings.first()
         BatteryAlertEngine.onBatteryChanged(applicationContext, settings, info)
+        // Same run also catches a WiFi change that happened while the
+        // app process was dead: the NetworkCallback is gone then, so
+        // this is the (late, up to 15-minute) fallback for WiFi alerts.
+        ConnectionAlertEngine.checkWifiTransition(applicationContext, settings)
         return Result.success()
     }
 }

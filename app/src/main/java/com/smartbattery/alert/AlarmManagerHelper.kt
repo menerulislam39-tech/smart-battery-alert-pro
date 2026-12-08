@@ -1,5 +1,7 @@
 package com.smartbattery.alert
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -99,7 +101,60 @@ object AlarmManagerHelper {
         }
     }
 
+    /**
+     * Starts the alarm service for a connection alert (charger/WiFi).
+     * Same ringing as a battery alarm, but the notification carries the
+     * given Bengali title/text and NO full-screen intent — the big
+     * lock-screen screen stays for battery thresholds only.
+     */
+    fun startConnectionAlarmService(context: Context, toneUriString: String?, title: String, text: String) {
+        val intent = Intent(context, AlarmService::class.java)
+            .setAction(AlarmService.ACTION_START)
+            .putExtra(AlarmService.EXTRA_TONE_URI, toneUriString)
+            .putExtra(AlarmService.EXTRA_SHOW_FULLSCREEN, false)
+            .putExtra(AlarmService.EXTRA_TITLE, title)
+            .putExtra(AlarmService.EXTRA_TEXT, text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            context.startForegroundService(intent)
+        } else {
+            context.startService(intent)
+        }
+    }
+
     fun stopAlarmService(context: Context) {
         context.stopService(Intent(context, AlarmService::class.java))
+    }
+
+    /**
+     * Repeats the 100% reminder every 5 minutes while the charger stays
+     * plugged in. Uses setAndAllowWhileIdle (no exact-alarm permission
+     * needed) — in Doze it may arrive a few minutes late, never early.
+     * Each firing re-schedules itself; unplugging cancels the chain
+     * (see BatteryAlertReceiver).
+     */
+    fun scheduleFullReminder(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pending = fullReminderPendingIntent(context)
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            System.currentTimeMillis() + 5 * 60 * 1000L,
+            pending
+        )
+    }
+
+    fun cancelFullReminder(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pending = fullReminderPendingIntent(context)
+        alarmManager.cancel(pending)
+        pending.cancel()
+    }
+
+    private fun fullReminderPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, BatteryAlertReceiver::class.java)
+            .setAction(BatteryAlertReceiver.ACTION_FULL_REMINDER)
+        return PendingIntent.getBroadcast(
+            context, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 }

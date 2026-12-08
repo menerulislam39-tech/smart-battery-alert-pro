@@ -76,6 +76,35 @@ object NotificationHelper {
     }
 
     /**
+     * Ongoing alarm notification for a connection alert (charger/WiFi).
+     * Same foreground-service notification as the battery alarm, with a
+     * Stop action — but deliberately NO full-screen intent: the big
+     * lock-screen screen (AlarmActivity) stays for battery thresholds
+     * only. This one arrives as a normal high-priority notification
+     * (visible on the lock screen, PUBLIC) that the user can tap.
+     */
+    fun connectionAlertNotification(context: Context, title: String, text: String): android.app.Notification {
+        createChannels(context)
+        val stopIntent = Intent(context, AlarmService::class.java)
+            .setAction(AlarmService.ACTION_STOP)
+        val stopPending = PendingIntent.getService(
+            context, 1, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, CHANNEL_ALARM)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(openAppIntent(context))
+            .addAction(android.R.drawable.ic_media_pause, context.getString(R.string.stop_alarm), stopPending)
+            .setOngoing(true)
+            .build()
+    }
+
+    /**
      * Ongoing alarm notification with a Stop action. Used by AlarmService while it rings.
      *
      * The notification carries a full-screen intent for [AlarmActivity]:

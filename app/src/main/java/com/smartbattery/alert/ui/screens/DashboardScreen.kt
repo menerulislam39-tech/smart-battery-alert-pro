@@ -7,9 +7,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -30,7 +34,10 @@ import com.smartbattery.alert.BatteryManagerHelper
 import com.smartbattery.alert.BatteryViewModel
 import com.smartbattery.alert.ChargingEstimate
 import com.smartbattery.alert.OperatingMode
+import com.smartbattery.alert.UpdateDownloadState
+import com.smartbattery.alert.UpdateInfo
 import com.smartbattery.alert.ui.components.BatteryRing
+import com.smartbattery.alert.ui.components.SkeletonBox
 import com.smartbattery.alert.ui.theme.DangerRed
 import com.smartbattery.alert.ui.theme.ElectricGreen
 
@@ -42,8 +49,14 @@ fun DashboardScreen(
     notificationGranted: Boolean,
     estimate: ChargingEstimate,
     viewModel: BatteryViewModel,
+    updateAvailable: UpdateInfo?,
+    updateDownloadState: UpdateDownloadState,
     onOpenSettings: () -> Unit,
-    onOpenSetup: () -> Unit
+    onOpenSetup: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onDismissUpdate: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -54,6 +67,21 @@ fun DashboardScreen(
     ) {
         Text("Smart Battery Alert Pro", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(16.dp))
+
+        // First launch: no battery reading yet — show skeleton
+        // placeholders (the menarul.tech-style shimmer) instead of a
+        // blank screen or a spinner.
+        if (battery.levelPercent < 0) {
+            SkeletonBox(Modifier.size(220.dp))
+            Spacer(Modifier.height(8.dp))
+            SkeletonBox(Modifier.width(140.dp).height(32.dp))
+            Spacer(Modifier.height(16.dp))
+            SkeletonBox(Modifier.fillMaxWidth().height(200.dp))
+            Spacer(Modifier.height(16.dp))
+            Text("ব্যাটারি তথ্য আসছে…", style = MaterialTheme.typography.bodyMedium)
+            return@Column
+        }
+
         BatteryRing(levelPercent = battery.levelPercent)
         Spacer(Modifier.height(8.dp))
         Text(
@@ -69,6 +97,15 @@ fun DashboardScreen(
 
         if (battery.isCharging && !battery.isFull && battery.levelPercent in 0..99) {
             ChargingEstimateCard(estimate = estimate)
+            Spacer(Modifier.height(16.dp))
+        }
+
+        if (!battery.temperatureCelsius.isNaN() && battery.temperatureCelsius >= 40f) {
+            Text(
+                text = "⚠ ব্যাটারি গরম — %.1f °C, চার্জার খুলে ঠান্ডা হতে দাও".format(battery.temperatureCelsius),
+                style = MaterialTheme.typography.titleMedium,
+                color = DangerRed
+            )
             Spacer(Modifier.height(16.dp))
         }
 
@@ -107,7 +144,7 @@ fun DashboardScreen(
                     "Alarm volume",
                     "%.0f%% of phone Alarm Volume (never changed by this app)".format(
                         AlarmManagerHelper.alarmVolumeFraction(
-                            androidx.compose.ui.platform.LocalContext.current
+                            LocalContext.current
                         ) * 100
                     )
                 )
@@ -115,30 +152,108 @@ fun DashboardScreen(
         }
 
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { viewModel.refreshNow() }) { Text("Check Now") }
-            OutlinedButton(onClick = { viewModel.testNotification() }) { Text("Test Notification") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { viewModel.refreshNow() },
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            ) { Text("Check Now") }
+            OutlinedButton(
+                onClick = { viewModel.testNotification() },
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            ) { Text("Test Notification") }
         }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { viewModel.testAlarm() }) { Text("Test Alarm") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { viewModel.testAlarm() },
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            ) { Text("Test Alarm") }
             Button(
                 onClick = { viewModel.stopAlarm() },
                 enabled = alarmPlaying,
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
             ) { Text("Stop Alarm") }
         }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onOpenSettings) { Text("Settings") }
-            OutlinedButton(onClick = onOpenSetup) { Text("Advanced Setup") }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            ) { Text("Settings") }
+            OutlinedButton(
+                onClick = onOpenSetup,
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            ) { Text("Advanced Setup") }
         }
         Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onOpenGuide,
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            ) { Text("কীভাবে ব্যবহার করবে") }
+            OutlinedButton(
+                onClick = onOpenHistory,
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            ) { Text("চার্জিং ইতিহাস") }
+        }
+        Spacer(Modifier.height(8.dp))
+        when (updateDownloadState) {
+            UpdateDownloadState.Downloading -> {
+                Text("আপডেট ডাউনলোড হচ্ছে…", style = MaterialTheme.typography.bodyMedium)
+            }
+            is UpdateDownloadState.Failed -> {
+                Text(
+                    updateDownloadState.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = DangerRed
+                )
+            }
+            UpdateDownloadState.Idle -> {
+                // Nothing to show.
+            }
+        }
         Text(
             text = "Android and Xiaomi HyperOS may delay background events. " +
                 "See Advanced Setup — no app can guarantee every background event.",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+        )
+    }
+
+    // New version available: one-tap download + install.
+    if (updateAvailable != null) {
+        val info = updateAvailable
+        AlertDialog(
+            onDismissRequest = onDismissUpdate,
+            title = { Text("নতুন আপডেট এসেছে") },
+            text = {
+                Text(
+                    "ভার্সন ${info.versionName} এসেছে।" +
+                        if (info.notes.isNotBlank()) "\n${info.notes}" else ""
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onDownloadUpdate,
+                    modifier = Modifier.heightIn(min = 56.dp)
+                ) { Text("ডাউনলোড ও ইনস্টল করো") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = onDismissUpdate) { Text("পরে") }
+            }
         )
     }
 }

@@ -64,9 +64,50 @@ object BatteryAlertEngine {
         if (!info.isCharging) {
             // Low thresholds (below 50%) fire while discharging; high ones need charging.
             fireDue(context, settings, info, fired, repository, chargingOnly = false)
-            return
+        } else {
+            fireDue(context, settings, info, fired, repository, chargingOnly = true)
         }
-        fireDue(context, settings, info, fired, repository, chargingOnly = true)
+        checkOverheat(context, settings, info, repository)
+    }
+
+    /**
+     * Overheat alert: fires once when the battery reaches 40°C and
+     * re-arms only after it cools below 38°C, so one hot episode does
+     * not ring again and again. Works while charging and discharging.
+     */
+    private suspend fun checkOverheat(
+        context: Context,
+        settings: AppSettings,
+        info: BatteryInfo,
+        repository: SettingsRepository
+    ) {
+        val overheat = settings.overheat
+        if (!overheat.enabled) return
+        if (info.temperatureCelsius.isNaN()) return
+        val fired = repository.overheatFired.first()
+        if (info.temperatureCelsius >= 40f && !fired) {
+            repository.setOverheatFired(true)
+            val tempText = "%.1f".format(info.temperatureCelsius)
+            val title = "ব্যাটারি গরম হয়ে গেছে"
+            val text = "তাপমাত্রা $tempText°C — চার্জার খুলে ঠান্ডা হতে দাও"
+            if (overheat.notification && NotificationHelper.hasPermission(context)) {
+                NotificationHelper.showBatteryNotification(context, title, text)
+            }
+            if (overheat.vibration && settings.vibration) {
+                AlarmManagerHelper.vibrateOnce(context)
+            }
+            if (overheat.alarm && settings.alarmSound) {
+                AlarmManagerHelper.startConnectionAlarmService(
+                    context, settings.alarmToneUri, title, text
+                )
+            }
+            if (settings.voiceAnnounce) {
+                VoiceAnnouncer.speak(context, "ব্যাটারি গরম হয়ে গেছে — চার্জার খুলে ফেলো")
+            }
+        } else if (info.temperatureCelsius < 38f && fired) {
+            // Cooled down: re-arm for the next hot episode.
+            repository.setOverheatFired(false)
+        }
     }
 
     private suspend fun fireDue(
@@ -102,7 +143,42 @@ object BatteryAlertEngine {
                 AlarmManagerHelper.vibrateOnce(context)
             }
             if (threshold.alarm && settings.alarmSound) {
-                AlarmManagerHelper.startAlarmService(context, settings.alarmToneUri, threshold.percent)
+                if (info.isCharging && threshold.percent >= 50) {
+                    // High threshold while charging: the big lock-screen
+                    // "চার্জ থেকে খুলো" alarm is the right message.
+                    AlarmManagerHelper.startAlarmService(context, settings.alarmToneUri, threshold.percent)
+                } else {
+                    // Low threshold: the "চার্জ থেকে খুলো" screen would
+                    // be the wrong message (the battery is low, or it
+                    // only just reached a low level while charging).
+                    // A plain notification + ringing, no full-screen.
+                    val (alarmTitle, alarmText) = if (info.isCharging) {
+                        "ব্যাটারি ${toBengaliDigits(threshold.percent)}% হয়েছে" to
+                            "চার্জ হচ্ছে · ${info.levelPercent}%"
+                    } else {
+                        "ব্যাটারি কমে গেছে" to
+                            "ব্যাটারি ${toBengaliDigits(info.levelPercent)}% — চার্জার লাগাও"
+                    }
+                    AlarmManagerHelper.startConnectionAlarmService(
+                        context, settings.alarmToneUri, alarmTitle, alarmText
+                    )
+                }
+            }
+            if (settings.voiceAnnounce) {
+                val message = when {
+                    threshold.percent >= 100 ->
+                        "ব্যাটারি ${toBengaliDigits(threshold.percent)} শতাংশ হয়েছে — চার্জ থেকে খুলো"
+                    info.isCharging ->
+                        "ব্যাটারি ${toBengaliDigits(threshold.percent)} শতাংশ হয়েছে"
+                    else ->
+                        "ব্যাটারি ${toBengaliDigits(threshold.percent)} শতাংশ — চার্জার লাগাও"
+                }
+                VoiceAnnouncer.speak(context, message)
+            }
+            if (threshold.percent >= 100 && info.isCharging && settings.repeatFullReminder) {
+                // First reminder in 5 minutes; each firing re-schedules
+                // itself until the charger is unplugged.
+                AlarmManagerHelper.scheduleFullReminder(context)
             }
         }
     }

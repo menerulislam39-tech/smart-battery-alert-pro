@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Downloaded update APK, shared with the system installer (FileProvider). -->
+    <external-files-path name="apk" path="Download/" />
+</paths>

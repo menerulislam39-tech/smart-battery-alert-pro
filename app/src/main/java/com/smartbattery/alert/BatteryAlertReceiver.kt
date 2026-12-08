@@ -17,6 +17,11 @@ import kotlinx.coroutines.launch
  */
 class BatteryAlertReceiver : BroadcastReceiver() {
 
+    companion object {
+        /** 5-minute 100% repeat reminder (see AlarmManagerHelper.scheduleFullReminder). */
+        const val ACTION_FULL_REMINDER = "com.smartbattery.alert.ACTION_FULL_REMINDER"
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
@@ -25,16 +30,62 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                 val settings = repository.settings.first()
                 when (intent.action) {
                     Intent.ACTION_POWER_DISCONNECTED -> {
+                        val info = BatteryManagerHelper.readCurrent(context.applicationContext)
+                        ConnectionAlertEngine.fireChargerDisconnected(
+                            context.applicationContext,
+                            settings,
+                            info?.levelPercent ?: -1
+                        )
                         repository.clearFired()
+                        AlarmManagerHelper.cancelFullReminder(context.applicationContext)
+                        if (info != null) {
+                            ChargeSessionTracker.onReading(context.applicationContext, info)
+                        }
                     }
                     Intent.ACTION_BOOT_COMPLETED -> {
                         repository.clearFired()
                         BatteryAlertEngine.scheduleBackupWork(context.applicationContext, settings)
+                        // Still full and plugged in after a reboot: the
+                        // reminder chain was lost with the reboot, restart it.
+                        val info = BatteryManagerHelper.readCurrent(context.applicationContext)
+                        if (info != null && info.isCharging && info.levelPercent >= 100 &&
+                            settings.repeatFullReminder
+                        ) {
+                            AlarmManagerHelper.scheduleFullReminder(context.applicationContext)
+                        }
                     }
                     Intent.ACTION_POWER_CONNECTED -> {
                         val info = BatteryManagerHelper.readCurrent(context.applicationContext)
                         if (info != null) {
                             BatteryAlertEngine.onBatteryChanged(context.applicationContext, settings, info)
+                            ChargeSessionTracker.onReading(context.applicationContext, info)
+                        }
+                    }
+                    ACTION_FULL_REMINDER -> {
+                        // 100% repeat: only while still plugged in at 100%
+                        // with the reminder (and the 100% threshold) on.
+                        // Anything else stops the chain — no re-schedule.
+                        val info = BatteryManagerHelper.readCurrent(context.applicationContext)
+                        val t100 = settings.thresholdFor(100)
+                        if (info != null && info.isCharging && info.levelPercent >= 100 &&
+                            settings.repeatFullReminder && t100?.enabled == true
+                        ) {
+                            if (t100.notification && NotificationHelper.hasPermission(context.applicationContext)) {
+                                NotificationHelper.showBatteryNotification(
+                                    context.applicationContext,
+                                    "এখনো চার্জে আছে",
+                                    "ব্যাটারি ১০০% — চার্জার খুলে ফেলো"
+                                )
+                            }
+                            if (t100.vibration && settings.vibration) {
+                                AlarmManagerHelper.vibrateOnce(context.applicationContext)
+                            }
+                            if (t100.alarm && settings.alarmSound) {
+                                AlarmManagerHelper.startAlarmService(
+                                    context.applicationContext, settings.alarmToneUri, 100
+                                )
+                            }
+                            AlarmManagerHelper.scheduleFullReminder(context.applicationContext)
                         }
                     }
                 }
