@@ -33,6 +33,12 @@
          downloaded APK. Android asks the user on first use. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Shizuku আছে কিনা দেখতে (Android 11+ package visibility):
+         না থাকলে getPackageInfo সবসময় "নেই" বলবে। -->
+    <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@android:mipmap/sym_def_app_icon"
@@ -108,6 +114,18 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Shizuku binder (Shizuku-API README-এর নির্দেশ মতো):
+             provider ছাড়া Shizuku API কাজ করে না; v12.1.0 থেকে Sui-ও
+             এখান থেকেই চালু হয়। শুধু Setup-এর ঐচ্ছিক ধাপে ব্যবহার হয় —
+             ব্যাটারি-অপটিমাইজেশন ছাড় অ্যাপ নিজে দেওয়ার জন্য। -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <provider
             android:name="androidx.startup.InitializationProvider"

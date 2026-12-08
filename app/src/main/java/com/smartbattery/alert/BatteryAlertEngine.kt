@@ -182,7 +182,10 @@ object BatteryAlertEngine {
                 if (info.isCharging && threshold.percent >= 50) {
                     // High threshold while charging: the big lock-screen
                     // "চার্জ থেকে খুলো" alarm is the right message.
-                    AlarmManagerHelper.startAlarmService(context, settings.alarmToneUri, threshold.percent)
+                    AlarmManagerHelper.startAlarmService(
+                        context, settings.alarmToneUri, threshold.percent,
+                        "ব্যাটারি ${toBengaliDigits(threshold.percent)}% হয়েছে — চার্জার খুলে ফেলো"
+                    )
                 } else {
                     // Low threshold: the "চার্জ থেকে খুলো" screen would
                     // be the wrong message (the battery is low, or it

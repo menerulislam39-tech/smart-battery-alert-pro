@@ -140,7 +140,8 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                             }
                             if (t100.alarm && settings.alarmSound) {
                                 AlarmManagerHelper.startAlarmService(
-                                    context.applicationContext, settings.alarmToneUri, 100
+                                    context.applicationContext, settings.alarmToneUri, 100,
+                                    "ব্যাটারি ১০০% — চার্জার খুলে ফেলো"
                                 )
                             }
                             AlarmManagerHelper.scheduleFullReminder(context.applicationContext)

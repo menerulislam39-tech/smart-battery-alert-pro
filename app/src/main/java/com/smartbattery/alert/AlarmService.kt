@@ -31,6 +31,9 @@ class AlarmService : Service() {
         const val EXTRA_TONE_URI = "tone_uri"
         /** Battery % that fired the alarm (e.g. 85 or 100), shown on the alarm screen. */
         const val EXTRA_PERCENT = "percent"
+        /** Bengali message shown in the floating window + notification
+         * (e.g. "ব্যাটারি ৮৫% হয়েছে — চার্জার খুলে ফেলো"). */
+        const val EXTRA_MESSAGE = "message"
         /** False for connection alerts: ring, but do not open the lock-screen alarm screen. */
         const val EXTRA_SHOW_FULLSCREEN = "show_fullscreen"
         /** Bengali title/text for a connection alert notification. */
@@ -67,8 +70,20 @@ class AlarmService : Service() {
                 val tone = intent.getStringExtra(EXTRA_TONE_URI)?.let { Uri.parse(it) }
                     ?: AlarmManagerHelper.alarmToneUri(this, null)
                 val percent = intent.getIntExtra(EXTRA_PERCENT, 100)
+                val message = intent.getStringExtra(EXTRA_MESSAGE)
+                    ?: "ব্যাটারি ${toBengaliDigits(percent)}% হয়েছে — চার্জার খুলে ফেলো"
+                // Full-screen only when it can REALLY fire: Android 14+
+                // full-screen-intent permission AND the overlay switch
+                // (HyperOS also wants the MIUI pop-up switch — the
+                // checklist's overlay row covers both). If either is
+                // off, attaching the intent would silently show
+                // nothing, so the message goes out as a high-priority
+                // heads-up notification instead, and tapping it opens
+                // the alarm screen with the same message.
+                val showFullScreen = PermissionChecker.canUseFullScreenIntent(this) &&
+                    PermissionChecker.canDrawOverlays(this)
                 val notification = if (intent.getBooleanExtra(EXTRA_SHOW_FULLSCREEN, true)) {
-                    NotificationHelper.alarmNotification(this, percent)
+                    NotificationHelper.alarmNotification(this, percent, message, showFullScreen)
                 } else {
                     NotificationHelper.connectionAlertNotification(
                         this,

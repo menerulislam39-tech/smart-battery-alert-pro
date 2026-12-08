@@ -1,5 +1,6 @@
 package com.smartbattery.alert
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -135,13 +136,26 @@ object AppUpdater {
             true
         }
 
-    /** Opens the system screen where the user turns on "install unknown apps" for this app. */
-    fun openUnknownSourcesSettings(context: Context) {
+    /** Opens the system screen where the user turns on "install unknown apps" for this app.
+     * Returns false when the page has no handler or could not open —
+     * the caller (PermissionChecker) then falls back to App info
+     * instead of leaving the user staring at a dead button. */
+    fun openUnknownSourcesSettings(context: Context): Boolean {
         val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
             data = Uri.parse("package:${context.packageName}")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        return try {
+            if (intent.resolveActivity(context.packageManager) == null) return false
+            context.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** Opens the system install prompt for a downloaded APK. */

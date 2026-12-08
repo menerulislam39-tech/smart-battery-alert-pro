@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,10 +41,15 @@ import com.smartbattery.alert.ui.theme.SmartBatteryAlertProTheme
  *
  * It is launched by the alarm notification's full-screen intent
  * (see [NotificationHelper.alarmNotification]) — that is the only way
- * Android lets an app appear over the lock screen. If the system does
- * not grant the full-screen intent (Android 14+ lets the user turn it
- * off), the same notification still arrives as a high-priority heads-up
- * notification, and tapping it opens this screen.
+ * Android lets an app appear over the lock screen. The window shows
+ * the same Bengali message as the notification (EXTRA_MESSAGE) under
+ * the big % — the message used to live only in the notification, so
+ * once the full-screen intent fired it was never seen anywhere.
+ * AlarmService only attaches the full-screen intent when it can
+ * really fire (Android 14+ full-screen-intent permission AND the
+ * overlay switch on); otherwise the message arrives as a
+ * high-priority heads-up notification, and tapping it opens this
+ * screen with the same message.
  *
  * The screen itself uses [setShowWhenLocked] + [setTurnScreenOn] so it
  * stays visible on the lock screen, and FLAG_KEEP_SCREEN_ON so the
@@ -64,9 +70,15 @@ class AlarmActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_PERCENT = "percent"
+        /** Bengali message shown in this window (same text as the
+         * notification). Without it the window showed only the title
+         * + % — the message never appeared anywhere once the
+         * full-screen intent fired. */
+        const val EXTRA_MESSAGE = "message"
     }
 
     private var percent by mutableIntStateOf(100)
+    private var message by mutableStateOf("")
 
     /** Charger unplugged while the alarm screen is up: close the screen (and stop the sound). */
     private val unplugReceiver = object : BroadcastReceiver() {
@@ -80,6 +92,8 @@ class AlarmActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         percent = intent?.getIntExtra(EXTRA_PERCENT, 100) ?: 100
+        message = intent?.getStringExtra(EXTRA_MESSAGE)
+            ?: defaultMessage(percent)
         ContextCompat.registerReceiver(
             this, unplugReceiver,
             IntentFilter(Intent.ACTION_POWER_DISCONNECTED),
@@ -124,6 +138,13 @@ class AlarmActivity : ComponentActivity() {
                             textAlign = TextAlign.Center,
                             color = MaterialTheme.colorScheme.onBackground
                         )
+                        Spacer(Modifier.height(16.dp))
+                        Text(
+                            text = message,
+                            fontSize = 24.sp,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
                         Spacer(Modifier.height(48.dp))
                         Button(
                             onClick = { stopAndFinish() },
@@ -144,7 +165,11 @@ class AlarmActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         percent = intent.getIntExtra(EXTRA_PERCENT, percent)
+        message = intent.getStringExtra(EXTRA_MESSAGE) ?: defaultMessage(percent)
     }
+
+    private fun defaultMessage(percent: Int): String =
+        "ব্যাটারি ${toBengaliDigits(percent)}% হয়েছে — চার্জার খুলে ফেলো"
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(unplugReceiver) }

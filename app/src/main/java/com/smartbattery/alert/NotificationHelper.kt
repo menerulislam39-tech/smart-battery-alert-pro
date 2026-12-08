@@ -107,17 +107,25 @@ object NotificationHelper {
     /**
      * Ongoing alarm notification with a Stop action. Used by AlarmService while it rings.
      *
-     * The notification carries a full-screen intent for [AlarmActivity]:
-     * when the alarm fires, Android opens the big "চার্জ থেকে খুলো" screen
-     * even over the lock screen (needs USE_FULL_SCREEN_INTENT, declared in
-     * the manifest for Android 14+). If the system/user has not granted the
-     * full-screen intent, this same notification still arrives as a
-     * high-priority heads-up notification, and tapping it opens the
-     * alarm screen. Either way the "বন্ধ করো" action below stops the
-     * ringing at once — the alarm can always be stopped from the
-     * notification shade, even when the full-screen screen never appears.
+     * [message] is the Bengali line shown in the notification AND in
+     * the floating alarm window (AlarmActivity gets the same text
+     * through the full-screen / content intent).
+     *
+     * [showFullScreen]: true only when the full-screen path can really
+     * fire (AlarmService checks the Android 14+ full-screen-intent
+     * permission AND the overlay switch). When false the full-screen
+     * intent is NOT attached — on HyperOS an attached-but-blocked
+     * intent shows nothing at all — and this same notification
+     * arrives as a high-priority heads-up notification carrying the
+     * message, with a tap opening the alarm screen. Either way the
+     * "বন্ধ করো" action below stops the ringing at once.
      */
-    fun alarmNotification(context: Context, percent: Int): android.app.Notification {
+    fun alarmNotification(
+        context: Context,
+        percent: Int,
+        message: String,
+        showFullScreen: Boolean
+    ): android.app.Notification {
         createChannels(context)
         val stopIntent = Intent(context, AlarmService::class.java)
             .setAction(AlarmService.ACTION_STOP)
@@ -127,24 +135,26 @@ object NotificationHelper {
         )
         val fullScreenIntent = Intent(context, AlarmActivity::class.java).apply {
             putExtra(AlarmActivity.EXTRA_PERCENT, percent)
+            putExtra(AlarmActivity.EXTRA_MESSAGE, message)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val fullScreenPending = PendingIntent.getActivity(
             context, 2, fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val percentBn = toBengaliDigits(percent)
-        return NotificationCompat.Builder(context, CHANNEL_ALARM)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ALARM)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle("চার্জ থেকে খুলো")
-            .setContentText("ব্যাটারি $percentBn% হয়েছে — চার্জার খুলে ফেলো")
+            .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setFullScreenIntent(fullScreenPending, true)
             .setContentIntent(fullScreenPending)
             .addAction(android.R.drawable.ic_media_pause, "বন্ধ করো", stopPending)
             .setOngoing(true)
-            .build()
+        if (showFullScreen) {
+            builder.setFullScreenIntent(fullScreenPending, true)
+        }
+        return builder.build()
     }
 }

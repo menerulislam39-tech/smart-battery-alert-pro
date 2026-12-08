@@ -89,11 +89,19 @@ object AlarmManagerHelper {
         }
     }
 
-    fun startAlarmService(context: Context, toneUriString: String?, percent: Int) {
+    /**
+     * Starts the alarm service for a battery threshold. [message] is
+     * the Bengali line shown BOTH in the notification and in the
+     * floating alarm window (AlarmActivity) — the window used to show
+     * only the title + %, so the message never appeared anywhere
+     * once the full-screen intent fired.
+     */
+    fun startAlarmService(context: Context, toneUriString: String?, percent: Int, message: String) {
         val intent = Intent(context, AlarmService::class.java)
             .setAction(AlarmService.ACTION_START)
             .putExtra(AlarmService.EXTRA_TONE_URI, toneUriString)
             .putExtra(AlarmService.EXTRA_PERCENT, percent)
+            .putExtra(AlarmService.EXTRA_MESSAGE, message)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.startForegroundService(intent)
         } else {

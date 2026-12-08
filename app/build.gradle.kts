@@ -15,7 +15,7 @@ android {
         applicationId = "com.smartbattery.alert"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
+        versionCode = 6
         versionName = "0000000001"
     }
 
@@ -57,4 +57,10 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.workmanager)
+    // Shizuku (13.1.5, Maven Central-এ যাচাই করা — সর্বশেষ): শুধু
+    // Setup-এর ঐচ্ছিক ধাপে — ব্যাটারি-অপটিমাইজেশন ছাড় অ্যাপ নিজে
+    // দেওয়ার জন্য। minSdk 26, তাই 13.1.0-এর desugaring শর্ত (min API
+    // 23) এখানে লাগে না। provider ছাড়া Shizuku binder আসে না।
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
 }
