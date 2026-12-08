@@ -271,7 +271,7 @@ object ShizukuHelper {
         when (val bound = bindShellService(context)) {
             is ShellBind.Failed -> return WhitelistTestResult.BindFailed(bound.reason)
             is ShellBind.Bound -> {
-                val exitCode: Int
+                var exitCode: Int
                 try {
                     exitCode = bound.handle.service.runCommand(command)
                 } catch (_: Exception) {
