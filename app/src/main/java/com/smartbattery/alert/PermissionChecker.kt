@@ -21,9 +21,11 @@ import android.widget.Toast
  * resolveActivity দিয়ে দেখা হয় ওই পেজের handler আদৌ আছে কিনা —
  * HyperOS-এ কিছু intent-এর handler থাকে না, আর handler ছাড়া
  * startActivity হয় crash করে নয়তো নীরবে কিছুই করে না। না খুললে
- * পরের fallback চেষ্টা হয়; সব ব্যর্থ হলে বাংলায় Toast দেখিয়ে শেষ
- * ভরসা হিসেবে App info খোলা হয়। runCatching কখনো নীরবে গিলে ফেলে
- * না — প্রতিটা ব্যর্থতার একটা দৃশ্যমান পরিণতি থাকে।
+ * পরের fallback চেষ্টা হয়; App info খুললে সেটাই সাফল্য ধরা হয় —
+ * "পেজ খুলছে না" Toast আসে শুধু যখন কিছুই খোলে না (কোড ৯: আগে
+ * Toast দেখিয়ে তারপর App info খুলত, তাই খোলা পেজের উপরেও failure
+ * Toast দেখাত)। runCatching কখনো নীরবে গিলে ফেলে না — প্রতিটা
+ * ব্যর্থতার একটা দৃশ্যমান পরিণতি থাকে.
  *
  * Deliberately NOT here: Accessibility (most sensitive permission —
  * it can read everything on screen including passwords — and no
@@ -89,13 +91,54 @@ object PermissionChecker {
         }
     }
 
-    /** Shown when no system page could be opened at all. */
+    /** Shown only when NO system page could be opened at all — not
+     * when a fallback page opened. The old code toasted this and THEN
+     * opened App info, so the user saw a failure Toast on top of a
+     * working page (screenshot proof, code 9). */
     private fun toastPageFailed(context: Context) {
         toast(context, "পেজ খুলছে না — সেটিংস থেকে হাতে করো")
     }
 
     private fun toast(context: Context, text: String) {
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * Fallback helper for every open* function: try the primary page;
+     * if it does not open, try App info. Returns true when ANY page
+     * opened — App info opening counts as SUCCESS, not failure. The
+     * failure Toast appears only when nothing opened at all.
+     */
+    private fun openOrAppDetails(context: Context, primary: () -> Boolean): Boolean {
+        if (primary()) return true
+        if (tryAppDetails(context)) return true
+        toastPageFailed(context)
+        return false
+    }
+
+    /**
+     * One-line device label for the Setup screen, e.g. "HyperOS 4 ·
+     * Android 17" or "Android 15". The HyperOS/MIUI version comes
+     * from ro.miui.ui.version.name (e.g. "V14") or
+     * ro.mi.os.version.name where HyperOS reports it; empty when
+     * neither property exists (non-Xiaomi phones). Never throws.
+     */
+    fun deviceLabel(): String {
+        val miuiVersion = readSystemProperty("ro.miui.ui.version.name")
+            ?: readSystemProperty("ro.mi.os.version.name")
+        val android = "Android ${Build.VERSION.RELEASE}"
+        return if (miuiVersion.isNullOrBlank()) android
+        else "HyperOS/MIUI $miuiVersion · $android"
+    }
+
+    private fun readSystemProperty(key: String): String? {
+        return try {
+            val clazz = Class.forName("android.os.SystemProperties")
+            val getter = clazz.getMethod("get", String::class.java)
+            (getter.invoke(null, key) as? String)?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /**
@@ -114,21 +157,19 @@ object PermissionChecker {
      * App info last.
      */
     fun openMiuiAutoStart(context: Context): Boolean {
-        val byAction = Intent("miui.intent.action.OP_AUTO_START")
-        if (openPage(context, byAction)) return true
-        val byComponent = Intent().apply {
-            component = ComponentName(
-                "com.miui.securitycenter",
-                "com.miui.permcenter.autostart.AutoStartManagementActivity"
-            )
+        // Code 9: App info opening counts as success — the failure
+        // Toast appears only when even App info does not open.
+        return openOrAppDetails(context) {
+            val byAction = Intent("miui.intent.action.OP_AUTO_START")
+            if (openPage(context, byAction)) return@openOrAppDetails true
+            val byComponent = Intent().apply {
+                component = ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                )
+            }
+            openPage(context, byComponent)
         }
-        if (openPage(context, byComponent)) return true
-        toast(
-            context,
-            "পেজ খুলছে না — Security অ্যাপ → Autostart-এ গিয়ে এই অ্যাপ চালু করো"
-        )
-        openAppDetails(context)
-        return false
     }
 
     /**
@@ -187,26 +228,26 @@ object PermissionChecker {
      * and App info is the last fallback.
      */
     fun openOverlaySettings(context: Context): Boolean {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:${context.packageName}")
-        )
-        if (openPage(context, intent)) return true
-        if (openMiuiPermissionEditor(context)) return true
-        toastPageFailed(context)
-        openAppDetails(context)
-        return false
+        // Code 9: App info opening counts as success — the old code
+        // toasted "পেজ খুলছে না" and then opened App info anyway.
+        return openOrAppDetails(context) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            if (openPage(context, intent)) return@openOrAppDetails true
+            openMiuiPermissionEditor(context)
+        }
     }
 
     /** Opens the system notification settings page for this app. */
     fun openNotificationSettings(context: Context): Boolean {
-        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        return openOrAppDetails(context) {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            openPage(context, intent)
         }
-        if (openPage(context, intent)) return true
-        toastPageFailed(context)
-        openAppDetails(context)
-        return false
     }
 
     /**
@@ -239,9 +280,10 @@ object PermissionChecker {
             ).show()
             return true
         }
-        // 3) Last resort: App info.
+        // 3) Last resort: App info (counts as success — the failure
+        // Toast appears only when even that does not open).
+        if (tryAppDetails(context)) return true
         toastPageFailed(context)
-        openAppDetails(context)
         return false
     }
 
@@ -255,25 +297,23 @@ object PermissionChecker {
      *    (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS). On HyperOS
      *    this dialog sometimes has no handler at all, so a failure
      *    here is normal, not an error.
-     * 2) The per-app detail page (App info,
+     * 2) The MIUI PowerKeeper per-app detail page (direct deep link,
+     *    resolveActivity-verified; silently skipped when this
+     *    HyperOS build does not offer it).
+     * 3) The per-app detail page (App info,
      *    ACTION_APPLICATION_DETAILS_SETTINGS + package URI). On
      *    HyperOS / MIUI this IS the battery detail page: it shows
      *    "Battery saver" right on it, and Battery saver → No
      *    restrictions is the MIUI-level switch the alarm needs
      *    (separate from the standard exemption in step 1).
-     * 3) The optimization list page
+     * 4) The optimization list page
      *    (ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), with a Toast
      *    telling the user to find this app in the list.
      *
-     * All three fail → a Bengali Toast + one last App info attempt.
-     *
-     * No secret MIUI battery-detail intent is used: a web check found
-     * one candidate — the PowerKeeper activity
-     * (com.miui.powerkeeper / HoldApplicationsDetailActivity, with a
-     * "package_name" extra) — but it is a hard-coded component name
-     * that varies across HyperOS releases, and the standard App info
-     * page already reaches the same Battery saver screen. App info
-     * stays the primary detail page.
+     * The failure Toast appears only when NOTHING opened at all —
+     * App info opening counts as success (code 9: the old code
+     * toasted "পেজ খুলছে না" and then opened App info anyway, so
+     * the user saw a failure Toast on top of a working page).
      */
     fun openBatteryDetailSettings(context: Context): Boolean {
         // 1) System dialog for THIS app.
@@ -281,9 +321,18 @@ object PermissionChecker {
             data = Uri.parse("package:${context.packageName}")
         }
         if (openPage(context, dialog)) return true
-        // 2) Per-app detail page (App info) — Battery saver lives here.
+        // 2) MIUI PowerKeeper per-app detail page (direct deep link —
+        // the page where "No restrictions" is picked). Two attempts
+        // inside openPowerKeeperDetail (HoldApplicationsDetailActivity,
+        // then HIDDEN_APPS_CONFIG_ACTIVITY), each resolveActivity
+        // verified; silently skipped when this HyperOS build does not
+        // offer either (the component names vary across releases —
+        // verified 2026-12-08: neither is proven to work on HyperOS 4,
+        // so App info below is the reliable page).
+        if (openPowerKeeperDetail(context)) return true
+        // 3) Per-app detail page (App info) — Battery saver lives here.
         if (tryAppDetails(context)) return true
-        // 3) The optimization list page, with a spoken instruction.
+        // 4) The optimization list page, with a spoken instruction.
         if (openPage(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) {
             Toast.makeText(
                 context,
@@ -292,10 +341,49 @@ object PermissionChecker {
             ).show()
             return true
         }
-        // Last resort: Toast + App info once more.
+        // Last resort: Toast only when NOTHING opened at all.
         toastPageFailed(context)
-        tryAppDetails(context)
         return false
+    }
+
+    /**
+     * Tries the MIUI PowerKeeper per-app battery detail page directly
+     * (the "No restrictions" screen for this app). Best-effort deep
+     * link, tried in order — each step resolveActivity-verified,
+     * silently skipped when this HyperOS build does not offer it:
+     *
+     * 1) HoldApplicationsDetailActivity (com.miui.powerkeeper) with
+     *    "package_name" + "package_label" extras — the only evidence
+     *    for it is a 2026 ShizukuPlus commit that tries it first and
+     *    falls back; NO test report confirms it works on HyperOS 3/4.
+     * 2) The old MIUI action
+     *    miui.intent.action.HIDDEN_APPS_CONFIG_ACTIVITY with the same
+     *    extras — verified for old MIUI, unproven on HyperOS 4.
+     * 3) Nothing else direct exists: HyperOS's real detail screen
+     *    (PowerDetailActivity in com.miui.securitycenter) has no
+     *    public launch intent/component found anywhere — so the
+     *    chain falls through to App info, which on HyperOS IS the
+     *    battery detail page (Battery saver → No restrictions).
+     * Never toasts, never throws.
+     */
+    fun openPowerKeeperDetail(context: Context): Boolean {
+        val label = runCatching {
+            context.applicationInfo.loadLabel(context.packageManager).toString()
+        }.getOrNull() ?: context.packageName
+        val byComponent = Intent().apply {
+            component = ComponentName(
+                "com.miui.powerkeeper",
+                "com.miui.powerkeeper.ui.HoldApplicationsDetailActivity"
+            )
+            putExtra("package_name", context.packageName)
+            putExtra("package_label", label)
+        }
+        if (openPage(context, byComponent)) return true
+        val byAction = Intent("miui.intent.action.HIDDEN_APPS_CONFIG_ACTIVITY").apply {
+            putExtra("package_name", context.packageName)
+            putExtra("package_label", label)
+        }
+        return openPage(context, byAction)
     }
 
     /**
@@ -304,21 +392,21 @@ object PermissionChecker {
      */
     fun openFullScreenIntentSettings(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
-        val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        // Code 9: App info opening counts as success.
+        return openOrAppDetails(context) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            openPage(context, intent)
         }
-        if (openPage(context, intent)) return true
-        toastPageFailed(context)
-        openAppDetails(context)
-        return false
     }
 
     /** Opens the "install unknown apps" page for this app. */
     fun openUnknownSourcesSettings(context: Context): Boolean {
-        if (AppUpdater.openUnknownSourcesSettings(context)) return true
-        toastPageFailed(context)
-        openAppDetails(context)
-        return false
+        // Code 9: App info opening counts as success.
+        return openOrAppDetails(context) {
+            AppUpdater.openUnknownSourcesSettings(context)
+        }
     }
 
     /** Opens this app's own settings page (App info). */

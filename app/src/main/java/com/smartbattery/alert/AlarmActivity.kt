@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.smartbattery.alert.ui.components.BatteryRing
 import com.smartbattery.alert.ui.components.GreenButton
+import com.smartbattery.alert.ui.components.GreenOutlineButton
 import com.smartbattery.alert.ui.theme.SmartBatteryAlertProTheme
 
 /**
@@ -73,10 +74,21 @@ class AlarmActivity : ComponentActivity() {
          * + % — the message never appeared anywhere once the
          * full-screen intent fired. */
         const val EXTRA_MESSAGE = "message"
+        /** Window title. Battery thresholds show "চার্জ থেকে খুলো";
+         * connection alerts (charger/WiFi, low battery, overheat)
+         * show their own title instead — before code 9 the window
+         * never opened for those alerts at all, so their message
+         * only ever lived in the notification. */
+        const val EXTRA_TITLE = "title"
+        /** True for connection alerts, so the snooze below re-fires
+         * the same kind of alarm instead of a battery one. */
+        const val EXTRA_IS_CONNECTION = "is_connection"
     }
 
     private var percent by mutableIntStateOf(100)
     private var message by mutableStateOf("")
+    private var title by mutableStateOf("চার্জ থেকে খুলো")
+    private var isConnection by mutableStateOf(false)
 
     /** Charger unplugged while the alarm screen is up, or the
      * notification's "বন্ধ করো" stopped the service: close the
@@ -96,6 +108,8 @@ class AlarmActivity : ComponentActivity() {
         percent = intent?.getIntExtra(EXTRA_PERCENT, 100) ?: 100
         message = intent?.getStringExtra(EXTRA_MESSAGE)
             ?: defaultMessage(percent)
+        title = intent?.getStringExtra(EXTRA_TITLE) ?: "চার্জ থেকে খুলো"
+        isConnection = intent?.getBooleanExtra(EXTRA_IS_CONNECTION, false) ?: false
         ContextCompat.registerReceiver(
             this, unplugReceiver,
             IntentFilter(Intent.ACTION_POWER_DISCONNECTED).apply {
@@ -130,7 +144,7 @@ class AlarmActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = "চার্জ থেকে খুলো",
+                            text = title,
                             fontSize = 44.sp,
                             textAlign = TextAlign.Center,
                             color = MaterialTheme.colorScheme.onBackground
@@ -152,6 +166,18 @@ class AlarmActivity : ComponentActivity() {
                             fontSize = 28,
                             height = 72.dp
                         )
+                        Spacer(Modifier.height(16.dp))
+                        GreenOutlineButton(
+                            text = "৫ মিনিট পরে আবার",
+                            onClick = { snoozeAndFinish() },
+                            fontSize = 22
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        GreenOutlineButton(
+                            text = "অ্যাপ খুলো",
+                            onClick = { openAppAndFinish() },
+                            fontSize = 22
+                        )
                     }
                 }
             }
@@ -163,6 +189,8 @@ class AlarmActivity : ComponentActivity() {
         setIntent(intent)
         percent = intent.getIntExtra(EXTRA_PERCENT, percent)
         message = intent.getStringExtra(EXTRA_MESSAGE) ?: defaultMessage(percent)
+        title = intent.getStringExtra(EXTRA_TITLE) ?: "চার্জ থেকে খুলো"
+        isConnection = intent.getBooleanExtra(EXTRA_IS_CONNECTION, false)
     }
 
     private fun defaultMessage(percent: Int): String =
@@ -182,6 +210,31 @@ class AlarmActivity : ComponentActivity() {
 
     private fun stopAndFinish() {
         AlarmManagerHelper.stopAlarmCompletely(this)
+        finish()
+    }
+
+    /**
+     * "৫ মিনিট পরে আবার" (code 9): stop the ringing alarm first
+     * (which cancels any older snooze), then schedule the SAME alarm
+     * to re-ring once in 5 minutes via setAndAllowWhileIdle — the
+     * payload rides in the PendingIntent extras, so it survives the
+     * process dying. Battery alarms re-fire as battery alarms,
+     * connection alerts as connection alerts ([isConnection]).
+     */
+    private fun snoozeAndFinish() {
+        AlarmManagerHelper.stopAlarmCompletely(this)
+        AlarmManagerHelper.scheduleSnooze(this, percent, message, title, isConnection)
+        finish()
+    }
+
+    /** "অ্যাপ খুলো" (code 9): stop the alarm, open the dashboard. */
+    private fun openAppAndFinish() {
+        AlarmManagerHelper.stopAlarmCompletely(this)
+        startActivity(
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        )
         finish()
     }
 }

@@ -74,6 +74,15 @@ import rikka.shizuku.Shizuku
  * state lives in this screen (remember + LaunchedEffect); the Shizuku
  * step is NOT part of guided mode — it is optional and separate.
  *
+ * Code 9 adds the "ব্যাকগ্রাউন্ডে চালু রাখতে যা লাগে" section below
+ * the checklist: one row per survival item (Notifications, Battery
+ * No restrictions, Autostart, Overlay + HyperOS pop-up, Full-screen
+ * intent, Install unknown apps, Recents lock, Shizuku) with its LIVE
+ * status on this phone and the button to the exact setting. It is
+ * device-aware (HyperOS rows only on HyperOS/MIUI, full-screen only
+ * on Android 14+), and rows Android cannot read (Autostart, HyperOS
+ * pop-up) say "হাতে দেখো" instead of faking a status.
+ *
  * This screen is NOT first-launch-only: MainActivity shows it again on
  * every launch while any checklist permission is still missing (the
  * setupDone flag survives app updates, so a user who updated without
@@ -252,7 +261,12 @@ fun SetupScreen(
             why = "চার্জিং অ্যালার্ট ঠিক সময়ে বাজতে দেবে; ফোন ব্যাকআপ চেক আটকে রাখবে না। " +
                 "Recent থেকে অ্যাপ কাটলেও (swipe) অ্যালার্ম চলতে এটা চালু থাকতেই হবে।",
             granted = batteryExempt,
-            button = "ছাড় দাও",
+            button = "অপটিমাইজেশন বন্ধ করো",
+            // Code 9: the reference image's big red "Disable
+            // optimization" button — a large filled button instead
+            // of the small outline one, so this step is impossible
+            // to miss.
+            bigButton = true,
             doThis = "App info খুলবে → Battery saver চাপো → No restrictions বাছো " +
                 "(ডায়ালগ এলে Allow চাপো)",
             isNext = nextIndex == 1,
@@ -314,21 +328,20 @@ fun SetupScreen(
             onAutoGranted = { batteryExemptOverride = true }
         )
         Text("আরও ভালো করতে (ঐচ্ছিক)", style = MaterialTheme.typography.titleMedium)
-        SetupStep(
-            title = "Xiaomi HyperOS / MIUI — ব্যাকগ্রাউন্ড থেকে কাটলেও যেন চলে",
-            body = "HyperOS-এ Recent থেকে অ্যাপ কেটে (swipe) দিলে বা Security " +
-                "ক্লিনার চালালে অ্যাপ force-stop-এর মতো বন্ধ হয়ে যায় — " +
-                "তখন অ্যালার্ম, ব্যাকআপ চেক, কিছুই চলবে না যতক্ষণ না আবার " +
-                "খুলছো। এটা ঠেকাতে তিনটে জিনিস করো: (১) নিচের বাটনে " +
-                "Autostart চালু করো, (২) অ্যাপ সেটিংসে Battery saver → " +
-                "No restrictions বাছো, (৩) Recent-এ অ্যাপের কার্ডে lock " +
-                "(তালা) আইকন চাপো। এই অ্যাপ ব্যাকগ্রাউন্ডে চালু থাকে না — " +
-                "ব্যাটারি ইভেন্ট এলেই জাগে, তাই চার্জ প্রায় খায় না।",
-            button = if (isMiui) "Autostart পেজ খুলো" else "অ্যাপ সেটিংস খুলো",
-            onClick = {
-                if (isMiui) PermissionChecker.openMiuiAutoStart(context)
-                else PermissionChecker.openAppDetails(context)
-            }
+        // Code 9: background-survival checklist — replaces the old
+        // single HyperOS SetupStep. Every item shows its LIVE status
+        // on this phone plus the button that opens the exact setting;
+        // HyperOS-only rows appear only on HyperOS/MIUI, and the
+        // full-screen row only on Android 14+. Two switches have NO
+        // public API to read (Autostart, HyperOS pop-up) — those rows
+        // say so honestly ("হাতে দেখো") instead of faking a ✓.
+        BackgroundSurvivalSection(
+            notificationGranted = notificationGranted,
+            batteryExempt = batteryExempt,
+            overlayGranted = overlayGranted,
+            fullScreenIntentAllowed = fullScreenIntentAllowed,
+            canInstallUnknownApps = canInstallUnknownApps,
+            onRequestNotificationPermission = onRequestNotificationPermission
         )
         SetupStep(
             title = "Samsung",
@@ -361,6 +374,206 @@ fun SetupScreen(
             }
         )
     }
+}
+
+/**
+ * Code 9 — "ব্যাকগ্রাউন্ডে চালু রাখতে যা লাগে": one card per
+ * survival item, each with its LIVE status on this phone and the
+ * button that opens the exact setting. Device-aware: HyperOS-only
+ * rows (Autostart, pop-up, Recents lock) appear only on HyperOS /
+ * MIUI, and the full-screen row only on Android 14+. Two switches
+ * have NO public API to read (Autostart, HyperOS pop-up) — those
+ * rows say "হাতে দেখো" instead of faking a ✓/✗. The phone model
+ * line (e.g. "HyperOS 4 · Android 17") comes from
+ * PermissionChecker.deviceLabel().
+ */
+@Composable
+private fun BackgroundSurvivalSection(
+    notificationGranted: Boolean,
+    batteryExempt: Boolean,
+    overlayGranted: Boolean,
+    fullScreenIntentAllowed: Boolean,
+    canInstallUnknownApps: Boolean,
+    onRequestNotificationPermission: () -> Unit
+) {
+    val context = LocalContext.current
+    val isMiui = remember { PermissionChecker.isMiui() }
+    val deviceLabel = remember { PermissionChecker.deviceLabel() }
+    val fullScreenNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+
+    Text("ব্যাকগ্রাউন্ডে চালু রাখতে যা লাগে", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "এই ফোন: $deviceLabel — নিচের প্রতিটা জিনিস এই ফোনেই যাচাই করা। " +
+            "সবুজ ✓ থাকলে ঠিক আছে; লাল থাকলে বাটন চেপে সেটিংসে গিয়ে চালু করো। " +
+            "\"হাতে দেখো\" মানে অ্যান্ড্রয়েডে ওই সুইচ পড়ার কোনো উপায় নেই — " +
+            "পেজে গিয়ে নিজে দেখতে হবে।",
+        style = MaterialTheme.typography.bodyMedium
+    )
+    BackgroundRow(
+        title = "নোটিফিকেশন",
+        note = "অ্যালার্ম আর সতর্কতা দেখাতে লাগবে — না দিলে কিছুই দেখতে পারবে না।",
+        statusText = if (notificationGranted) "✓ দেওয়া হয়েছে" else "এখনো দেওয়া হয়নি",
+        statusOk = notificationGranted,
+        buttonText = if (notificationGranted) null else "অনুমতি দাও",
+        onButtonClick = { onRequestNotificationPermission() }
+    )
+    BackgroundRow(
+        title = "ব্যাটারি — No restrictions",
+        note = "App info → Battery saver → No restrictions। এটা ছাড়া HyperOS " +
+            "অ্যাপকে জমিয়ে (freeze) দেয় — Recent থেকে কাটলেও (swipe) অ্যালার্ম চলতে এটা লাগবেই।",
+        statusText = if (batteryExempt) "✓ No restrictions চালু আছে" else "এখনো ছাড় দেওয়া হয়নি",
+        statusOk = batteryExempt,
+        buttonText = if (batteryExempt) null else "ব্যাটারি সেটিংস খুলো",
+        onButtonClick = { PermissionChecker.openBatteryDetailSettings(context) }
+    )
+    if (isMiui) {
+        BackgroundRow(
+            title = "Autostart (HyperOS)",
+            note = "Recent থেকে কাটলে বা Security ক্লিনার চালালে অ্যাপ যেন নিজে আবার " +
+                "জাগতে পারে। Autostart পড়ার কোনো API নেই — পেজে গিয়ে ON আছে কিনা নিজে দেখো।",
+            statusText = "হাতে দেখো — API দিয়ে জানা যায় না",
+            statusOk = null,
+            buttonText = "Autostart পেজ খুলো",
+            onButtonClick = { PermissionChecker.openMiuiAutoStart(context) }
+        )
+    }
+    BackgroundRow(
+        title = if (isMiui) "অন্য অ্যাপের উপরে দেখাও + HyperOS পপ-আপ" else "অন্য অ্যাপের উপরে দেখাও",
+        note = if (isMiui) {
+            "দুটো সুইচই লাগবে: \"অন্য অ্যাপের উপরে দেখাও\" আর App info → Permissions → " +
+                "Other permissions-এ \"পপ-আপ উইন্ডো দেখাও\"। পপ-আপ সুইচ পড়া যায় না — " +
+                "পেজে গিয়ে Allow আছে কিনা হাতে দেখো। একটাও বন্ধ থাকলে লক স্ক্রিনে অ্যালার্ম আসবে না।"
+        } else {
+            "লক স্ক্রিনের উপরে বড় অ্যালার্ম স্ক্রিন দেখাতে লাগবে।"
+        },
+        statusText = if (overlayGranted) "✓ অন্য অ্যাপের উপরে দেখানো চালু আছে" else "এখনো চালু হয়নি",
+        statusOk = overlayGranted,
+        buttonText = if (isMiui) "পপ-আপ সেটিংস খুলো" else "সেটিংস খুলো",
+        onButtonClick = {
+            if (isMiui) {
+                if (!PermissionChecker.openMiuiPermissionEditor(context)) {
+                    PermissionChecker.openAppDetails(context)
+                }
+            } else {
+                PermissionChecker.openOverlaySettings(context)
+            }
+        }
+    )
+    if (fullScreenNeeded) {
+        BackgroundRow(
+            title = "ফুল-স্ক্রিন নোটিফিকেশন (Android 14+)",
+            note = "লক স্ক্রিনের উপরে বড় অ্যালার্ম স্ক্রিন দেখাতে লাগবে।",
+            statusText = if (fullScreenIntentAllowed) "✓ চালু আছে" else "এখনো চালু হয়নি",
+            statusOk = fullScreenIntentAllowed,
+            buttonText = if (fullScreenIntentAllowed) null else "সেটিংস খুলো",
+            onButtonClick = { PermissionChecker.openFullScreenIntentSettings(context) }
+        )
+    } else {
+        BackgroundRow(
+            title = "ফুল-স্ক্রিন নোটিফিকেশন",
+            note = "Android 14-এর নিচে এই সুইচ থাকে না — এই ফোনে দরকার নেই।",
+            statusText = "✓ এই ফোনে দরকার নেই",
+            statusOk = true,
+            buttonText = null,
+            onButtonClick = null
+        )
+    }
+    BackgroundRow(
+        title = "অজানা অ্যাপ ইনস্টল",
+        note = "অ্যাপের ভেতর থেকে আপডেট ইনস্টল করতে লাগবে।",
+        statusText = if (canInstallUnknownApps) "✓ দেওয়া হয়েছে" else "এখনো দেওয়া হয়নি",
+        statusOk = canInstallUnknownApps,
+        buttonText = if (canInstallUnknownApps) null else "সেটিংস খুলো",
+        onButtonClick = { PermissionChecker.openUnknownSourcesSettings(context) }
+    )
+    if (isMiui) {
+        BackgroundRow(
+            title = "Recent-এ অ্যাপ lock করো (HyperOS)",
+            note = "সিস্টেমের বাটন দিয়ে করা যায় না — হাতে করো: Recent খুলো → এই অ্যাপের " +
+                "কার্ড চেপে ধরো → তালা (lock) আইকন চাপো। lock করা অ্যাপ \"সব কাটো\" " +
+                "(Clear all) দিলেও ব্যাকগ্রাউন্ড থেকে যায় না।",
+            statusText = "হাতে করো — বাটন দিয়ে হয় না",
+            statusOk = null,
+            buttonText = null,
+            onButtonClick = null
+        )
+    }
+    BackgroundShizukuRow()
+    Text(
+        "সৎ কথা: সব চালু থাকলেও HyperOS মাঝে মাঝে অ্যাপ বন্ধ করতে পারে — " +
+            "যাচাই করা তথ্য অনুযায়ী HyperOS 4-এ রাতে গভীর Doze-এ (২৩:০০–০৭:৫৯) " +
+            "No restrictions থাকলেও অ্যাপ জমে যেতে পারে। আর Settings থেকে Force Stop " +
+            "করলে কোনো অ্যাপই কিছু করতে পারে না — আবার খুলতে হয়।",
+        style = MaterialTheme.typography.bodyMedium
+    )
+}
+
+/** One row of the background-survival section: live status + the
+ * button that opens the exact setting. statusOk null = "হাতে দেখো"
+ * (no API can read this switch). */
+@Composable
+private fun BackgroundRow(
+    title: String,
+    note: String,
+    statusText: String,
+    statusOk: Boolean?,
+    buttonText: String?,
+    onButtonClick: (() -> Unit)?
+) {
+    GlowCard {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(
+            statusText,
+            style = MaterialTheme.typography.bodyMedium,
+            color = when (statusOk) {
+                true -> MaterialTheme.colorScheme.primary
+                false -> MaterialTheme.colorScheme.error
+                null -> MaterialTheme.colorScheme.onBackground
+            }
+        )
+        Text(note, style = MaterialTheme.typography.bodyMedium)
+        if (buttonText != null && onButtonClick != null) {
+            GreenOutlineButton(text = buttonText, onClick = onButtonClick)
+        }
+    }
+}
+
+/** Compact live Shizuku snapshot for the background section (one
+ * line + one button); the full Shizuku step with "পরীক্ষা করো" is
+ * still step 6 below. */
+@Composable
+private fun BackgroundShizukuRow() {
+    val context = LocalContext.current
+    var shizukuState by remember { mutableStateOf<ShizukuHelper.ShizukuState?>(null) }
+    LaunchedEffect(Unit) {
+        shizukuState = ShizukuHelper.snapshot(context).shizuku
+    }
+    val (statusText, buttonText) = when (shizukuState) {
+        null -> "যাচাই হচ্ছে…" to null
+        ShizukuHelper.ShizukuState.GRANTED -> "Shizuku: চালু আছে ✓ (ঐচ্ছিক — বিস্তারিত নিচে ৬ নম্বরে)" to null
+        ShizukuHelper.ShizukuState.NO_PERMISSION -> "Shizuku: অনুমতি হয়নি (ঐচ্ছিক)" to "Shizuku অনুমতি চাও"
+        ShizukuHelper.ShizukuState.NOT_RUNNING -> "Shizuku: চালু নেই (ঐচ্ছিক)" to "Shizuku অ্যাপ খুলো"
+        ShizukuHelper.ShizukuState.NOT_INSTALLED -> "Shizuku: ইনস্টল নেই (ঐচ্ছিক — না থাকলেও চলে)" to "Shizuku ইনস্টল করো"
+    }
+    BackgroundRow(
+        title = "Shizuku (ঐচ্ছিক)",
+        note = "থাকলে অ্যাপ নিজে ব্যাটারি ছাড় দিতে পারে; না থাকলেও উপরের ধাপগুলো হাতে করলেই চলে।",
+        statusText = statusText,
+        statusOk = shizukuState == ShizukuHelper.ShizukuState.GRANTED,
+        buttonText = buttonText,
+        onButtonClick = when (shizukuState) {
+            ShizukuHelper.ShizukuState.NO_PERMISSION -> {
+                { ShizukuHelper.requestShizukuPermission() }
+            }
+            ShizukuHelper.ShizukuState.NOT_RUNNING -> {
+                { ShizukuHelper.openShizukuApp(context) }
+            }
+            ShizukuHelper.ShizukuState.NOT_INSTALLED -> {
+                { ShizukuHelper.openShizukuPlayStore(context) }
+            }
+            else -> null
+        }
+    )
 }
 
 /**
@@ -607,6 +820,10 @@ private fun PermissionChecklistItem(
     granted: Boolean,
     notNeeded: Boolean = false,
     button: String?,
+    /** Code 9: true = the button is a LARGE filled button (the
+     * reference image's big red "Disable optimization" button) —
+     * used for the battery step, so it is impossible to miss. */
+    bigButton: Boolean = false,
     doThis: String? = null,
     isNext: Boolean = false,
     onClick: () -> Unit,
@@ -675,10 +892,20 @@ private fun PermissionChecklistItem(
             )
         }
         if (button != null && !granted && !notNeeded) {
-            GreenOutlineButton(
-                text = if (attempted) "আবার চেষ্টা করো" else button,
-                onClick = { attempted = true; onClick() }
-            )
+            if (bigButton) {
+                GreenButton(
+                    text = if (attempted) "আবার চেষ্টা করো" else button,
+                    danger = true,
+                    fontSize = 24,
+                    height = 72.dp,
+                    onClick = { attempted = true; onClick() }
+                )
+            } else {
+                GreenOutlineButton(
+                    text = if (attempted) "আবার চেষ্টা করো" else button,
+                    onClick = { attempted = true; onClick() }
+                )
+            }
         }
         if (extraButton != null && onExtraClick != null && !granted && !notNeeded) {
             GreenOutlineButton(

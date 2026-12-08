@@ -14,9 +14,13 @@ import kotlinx.coroutines.flow.first
  * - "অ্যাপ সম্পূর্ণ বন্ধ" stops every alert here too.
  * - Each alert has its own Enabled / Notification / Alarm sound /
  *   Vibration switches in Settings ("Connection alerts").
- * - These alerts are notification + alarm sound + vibration ONLY.
- *   The big lock-screen screen (AlarmActivity) stays for battery
- *   thresholds only — a connection alert never opens it.
+ * - These alerts are notification + alarm sound + vibration, AND
+ *   (code 9) the floating alarm window too: the connection
+ *   notification's full-screen intent opens AlarmActivity with the
+ *   same title/message/% when the full-screen path can fire; tapping
+ *   the notification opens it otherwise. Before code 9 the tap
+ *   opened the dashboard and the window never appeared for these
+ *   alerts — that is why the user saw the message in no window.
  *
  * WiFi state is tracked as a transition: the last known state is stored
  * in DataStore, and an alert fires only when it actually changes. That
@@ -78,7 +82,7 @@ object ConnectionAlertEngine {
         } else {
             "চার্জার লাগানো হয়েছে"
         }
-        fire(context, settings, alert, "চার্জার লাগানো হয়েছে", text)
+        fire(context, settings, alert, "চার্জার লাগানো হয়েছে", text, percent)
     }
 
     suspend fun fireChargerDisconnected(context: Context, settings: AppSettings, percent: Int) {
@@ -89,7 +93,7 @@ object ConnectionAlertEngine {
         } else {
             "চার্জার খুলে গেছে"
         }
-        fire(context, settings, alert, "চার্জ বন্ধ হয়ে গেছে", text)
+        fire(context, settings, alert, "চার্জ বন্ধ হয়ে গেছে", text, percent)
     }
 
     suspend fun fireWifiDisconnected(context: Context, settings: AppSettings) {
@@ -107,7 +111,9 @@ object ConnectionAlertEngine {
         settings: AppSettings,
         alert: ConnectionAlertSetting,
         title: String,
-        text: String
+        text: String,
+        /** Current battery % for the floating window's ring (-1 = unknown, shows "—"). */
+        percent: Int = -1
     ) {
         if (settings.mode != OperatingMode.SMART_EVENT) return
         // "অ্যাপ সম্পূর্ণ বন্ধ" gate: no connection alert fires while
@@ -126,7 +132,9 @@ object ConnectionAlertEngine {
             AlarmManagerHelper.vibrateOnce(context)
         }
         if (alert.alarm && settings.alarmSound) {
-            AlarmManagerHelper.startConnectionAlarmService(context, settings.alarmToneUri, title, text)
+            AlarmManagerHelper.startConnectionAlarmService(
+                context, settings.alarmToneUri, title, text, percent
+            )
         }
     }
 }

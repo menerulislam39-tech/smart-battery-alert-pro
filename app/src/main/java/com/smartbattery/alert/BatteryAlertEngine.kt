@@ -199,7 +199,7 @@ object BatteryAlertEngine {
             }
             if (overheat.alarm && settings.alarmSound) {
                 AlarmManagerHelper.startConnectionAlarmService(
-                    context, settings.alarmToneUri, title, text
+                    context, settings.alarmToneUri, title, text, info.levelPercent
                 )
                 delivered = true
             }
@@ -278,7 +278,8 @@ object BatteryAlertEngine {
                             "ব্যাটারি ${toBengaliDigits(info.levelPercent)}% — চার্জার লাগাও"
                     }
                     AlarmManagerHelper.startConnectionAlarmService(
-                        context, settings.alarmToneUri, alarmTitle, alarmText
+                        context, settings.alarmToneUri, alarmTitle, alarmText,
+                        info.levelPercent
                     )
                 }
                 delivered = true
