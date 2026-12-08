@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
  * constructor first and falls back to the default one (official
  * README). The Context is not used — the command needs no app state.
  */
-class ShellUserService() : IShellService.Stub {
+class ShellUserService() : IShellService.Stub() {
 
     @Suppress("UNUSED_PARAMETER")
     constructor(context: Context) : this()
