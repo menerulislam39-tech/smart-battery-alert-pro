@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smart Battery Alert Pro</string>
+    <string name="check_now">Check Now</string>
+    <string name="test_notification">Test Notification</string>
+    <string name="test_alarm">Test Alarm</string>
+    <string name="stop_alarm">Stop Alarm</string>
+    <string name="snooze">Snooze</string>
+    <string name="settings">Settings</string>
+    <string name="setup">Advanced Setup</string>
+    <string name="dashboard">Dashboard</string>
+    <string name="charging">Charging</string>
+    <string name="discharging">Discharging</string>
+    <string name="full">Full</string>
+    <string name="not_charging">Not charging</string>
+    <string name="notification_channel_battery">Battery Alerts</string>
+    <string name="notification_channel_alarm">Battery Alarm</string>
+    <string name="alarm_playing">Battery alarm is ringing</string>
+</resources>
