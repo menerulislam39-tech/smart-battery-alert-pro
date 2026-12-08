@@ -8,7 +8,6 @@ import com.smartbattery.alert.BatteryAlertEngine
 import com.smartbattery.alert.BatteryManagerHelper
 import com.smartbattery.alert.ConnectionAlertEngine
 import com.smartbattery.alert.FirebaseControl
-import com.smartbattery.alert.MonitorService
 import com.smartbattery.alert.OperatingMode
 import com.smartbattery.alert.SettingsRepository
 import kotlinx.coroutines.flow.first
@@ -61,15 +60,20 @@ class BatteryBackupWorker(
             }
         }
         FirebaseControl.fetchRemoteUpdate()?.let { repository.setRemoteUpdate(it) }
-        // Always-on monitor (code 10): this worker runs every 15 minutes
-        // even with the app dead — if the service died and no system
-        // event restarted it yet, this is the restart that catches it.
-        // No-op when it is already running; never starts it in
-        // BACKGROUND OFF / fully-stopped (the gates above already
-        // returned in those cases).
-        MonitorService.ensureRunning(applicationContext)
         val info = BatteryManagerHelper.readCurrent(applicationContext) ?: return Result.success()
         BatteryAlertEngine.onBatteryChanged(applicationContext, settings, info)
+        // While charging, this run also re-seeds the 15-minute
+        // charging check chain if it died (code 12) and records an
+        // ETA sample — the chain is the watcher while charging, and
+        // the worker is its backstop.
+        if (info.isCharging) {
+            repository.recordChargeSample(
+                System.currentTimeMillis(), info.levelPercent, true
+            )
+            if (!AlarmManagerHelper.isBatteryCheckScheduled(applicationContext)) {
+                AlarmManagerHelper.scheduleBatteryCheck(applicationContext)
+            }
+        }
         // Same run also catches a WiFi change that happened while the
         // app process was dead: the NetworkCallback is gone then, so
         // this is the (late, up to 15-minute) fallback for WiFi alerts.

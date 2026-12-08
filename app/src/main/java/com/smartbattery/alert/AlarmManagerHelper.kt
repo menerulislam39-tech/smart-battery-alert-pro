@@ -255,6 +255,66 @@ object AlarmManagerHelper {
         )
     }
 
+    /** Distinct request code for the 15-minute charging check chain. */
+    private const val BATTERY_CHECK_REQUEST = 12
+
+    /**
+     * 15-minute charging check (code 12): while the charger is in, check
+     * the battery every 15 minutes — the Telegram-style replacement for
+     * the always-on monitor service (no persistent process, no ongoing
+     * notification; only Autostart + No restrictions are needed for the
+     * system to deliver the receiver + alarm after a swipe-away).
+     *
+     * Uses setAndAllowWhileIdle (no exact-alarm permission needed — it is
+     * an inexact method). Timing, verified 2026-12-08 against the AOSP
+     * docs: Doze never engages while the device is plugged into a
+     * charger, so the chain fires on time while charging; and 15 minutes
+     * is longer than the ~9-minute minimum between allow-while-idle
+     * alarms, which applies only while the device is idle / in Doze
+     * anyway. Worst case the 100% alarm is up to ~15 minutes late (see
+     * CHANGELOG, code 12). One-shot + re-schedule each firing (not
+     * setRepeating): unplug cancels the pending one and the chain stops
+     * cleanly. The 5-minute 100% repeat reminder is a SEPARATE chain
+     * (scheduleFullReminder) and is unchanged.
+     */
+    fun scheduleBatteryCheck(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pending = batteryCheckPendingIntent(context)
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            System.currentTimeMillis() + 15 * 60 * 1000L,
+            pending
+        )
+    }
+
+    fun cancelBatteryCheck(context: Context) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pending = batteryCheckPendingIntent(context)
+        alarmManager.cancel(pending)
+        pending.cancel()
+    }
+
+    /** True when a charging check is already pending — so plug/boot/
+     * app-open re-seeding never resets the 15-minute cadence. */
+    fun isBatteryCheckScheduled(context: Context): Boolean {
+        val intent = Intent(context, BatteryAlertReceiver::class.java)
+            .setAction(BatteryAlertReceiver.ACTION_BATTERY_CHECK)
+        val existing = PendingIntent.getBroadcast(
+            context, BATTERY_CHECK_REQUEST, intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        return existing != null
+    }
+
+    private fun batteryCheckPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, BatteryAlertReceiver::class.java)
+            .setAction(BatteryAlertReceiver.ACTION_BATTERY_CHECK)
+        return PendingIntent.getBroadcast(
+            context, BATTERY_CHECK_REQUEST, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     /**
      * Snooze ("৫ মিনিট পরে আবার"): re-ring the SAME alarm once, 5
      * minutes later, with the same % / message / title. Uses

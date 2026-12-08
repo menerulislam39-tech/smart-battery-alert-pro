@@ -160,8 +160,9 @@ class SettingsRepository(private val context: Context) {
         /** Open session, if charging: "startMs|startPct". Absent = no open session. */
         val SESSION_START = stringPreferencesKey("charge_session_start")
         /** Charging-rate samples for the ETA card: "timeMs|percent;...".
-            Written by MonitorService while charging (code 11) so the
-            ETA is ready the moment the app reopens after a swipe-kill. */
+            Written by the 15-minute charging check while charging
+            (code 12) so the ETA is ready the moment the app reopens
+            after a swipe-kill. */
         val CHARGE_SAMPLES = stringPreferencesKey("charge_samples")
 
         /** Max ETA samples kept (about one sample per % step — far more than an hour of charging). */
@@ -453,8 +454,8 @@ class SettingsRepository(private val context: Context) {
      * samples the dashboard ETA is computed from. They used to live
      * only in the ViewModel's memory, so a swipe-kill wiped them and
      * the ETA showed "Calculating…" until new samples grew after
-     * reopening. The always-on MonitorService writes them while
-     * charging; the ViewModel reads them back on launch.
+     * reopening. The 15-minute charging check writes them while
+     * charging (code 12); the ViewModel reads them back on launch.
      * Encoding mirrors the history key: "timeMs|percent;...".
      */
     suspend fun loadChargeSamples(): List<Pair<Long, Int>> {
@@ -469,7 +470,7 @@ class SettingsRepository(private val context: Context) {
     /** Records one charging sample. A non-charging reading clears the
      * stored samples (a new session starts fresh, like the ViewModel).
      * Same % as the last stored sample = no-op, so no duplicates can
-     * grow. Only the MonitorService writes — the ViewModel only reads
+     * grow. Only the charging check writes — the ViewModel only reads
      * on launch — so two writers can never race each other. */
     suspend fun recordChargeSample(nowMs: Long, percent: Int, isCharging: Boolean) {
         context.dataStore.edit { prefs ->

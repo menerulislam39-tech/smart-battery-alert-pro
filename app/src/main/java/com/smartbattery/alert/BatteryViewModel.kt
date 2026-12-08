@@ -274,10 +274,11 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     init {
         val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         application.applicationContext.registerReceiver(batteryReceiver, filter)
-        // ETA samples (code 11): the always-on service persists the
-        // charging-rate samples while charging, so the ETA is ready
-        // the moment the app reopens after a swipe-kill instead of
-        // "Calculating…" until new samples grow. Merge with anything
+        // ETA samples (code 11): the charging check persists the
+        // charging-rate samples while charging (code 12: the
+        // 15-minute check chain, not the removed always-on service),
+        // so the ETA is ready the moment the app reopens after a
+        // swipe-kill instead of "Calculating…" until new samples grow. Merge with anything
         // sampled since launch (the sticky delivery may have run
         // first): time order, no duplicate % steps. The merge runs on
         // the main thread, like updateEstimate, so the deque is never
@@ -318,11 +319,22 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                     application.applicationContext,
                     current
                 )
-                // Always-on monitor (code 10): follows the same
-                // settings — starts in Smart Event Mode, stops in
-                // BACKGROUND OFF or when fully stopped. The collector
-                // fires on every settings change, so no polling.
-                MonitorService.sync(application.applicationContext, current)
+                // Charging check chain (code 12): seed it here too —
+                // the app may open while already charging, and no
+                // POWER_CONNECTED broadcast will come then. Only in
+                // Smart Event Mode, never when fully stopped. The
+                // isBatteryCheckScheduled guard makes this a no-op
+                // when the chain is already pending, so the collector
+                // firing on every settings change never resets the
+                // 15-minute cadence.
+                if (current.mode == OperatingMode.SMART_EVENT && !current.appFullyStopped) {
+                    val info = BatteryManagerHelper.readCurrent(application.applicationContext)
+                    if (info?.isCharging == true &&
+                        !AlarmManagerHelper.isBatteryCheckScheduled(application.applicationContext)
+                    ) {
+                        AlarmManagerHelper.scheduleBatteryCheck(application.applicationContext)
+                    }
+                }
                 // WiFi connection alerts need the NetworkCallback alive:
                 // register it in Smart Event Mode, unregister it in
                 // Background OFF mode (which promises no automatic checks).
@@ -341,13 +353,11 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         runCatching {
             getApplication<Application>().applicationContext.unregisterReceiver(batteryReceiver)
         }
-        // The monitor service owns the WiFi callback once it is running
-        // (code 10) — unregistering here would steal it from the
-        // service while the dashboard is gone but monitoring must go
-        // on. Only unregister when the service is not running.
-        if (!MonitorService.isRunning) {
-            ConnectionMonitor.unregister(getApplication<Application>().applicationContext)
-        }
+        // The ViewModel owns the WiFi callback while the app is open;
+        // after a swipe-away the 15-minute charging check (while
+        // charging) and the 15-minute backup worker (while
+        // discharging) catch WiFi changes instead.
+        ConnectionMonitor.unregister(getApplication<Application>().applicationContext)
         super.onCleared()
     }
 
@@ -448,14 +458,14 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
             val context = getApplication<Application>().applicationContext
             if (mode == OperatingMode.BACKGROUND_OFF) {
                 BatteryAlertEngine.cancelBackupWork(context)
+                // BACKGROUND OFF promises no automatic checks — the
+                // 15-minute charging chain stops too.
+                AlarmManagerHelper.cancelBatteryCheck(context)
             } else {
                 // Use the new mode directly: settings.value is still
                 // the old mode until DataStore re-emits.
                 BatteryAlertEngine.scheduleBackupWork(context, settings.value.copy(mode = mode))
             }
-            // Same reason: the collector will also fire, but the
-            // monitor must follow the new mode at once.
-            MonitorService.sync(context, settings.value.copy(mode = mode))
         }
     }
 
@@ -496,18 +506,15 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 stopLiveStream()
                 stopAlarm()
                 AlarmManagerHelper.cancelFullReminder(context)
+                AlarmManagerHelper.cancelBatteryCheck(context)
                 WorkManager.getInstance(context).cancelAllWork()
                 ConnectionMonitor.unregister(context)
-                // Always-on monitor stops too (code 10): a fully
-                // stopped app must not keep watching the battery.
-                MonitorService.sync(context, settings.value.copy(appFullyStopped = true))
             } else {
                 val current = settings.value.copy(appFullyStopped = false)
                 if (current.mode == OperatingMode.SMART_EVENT) {
                     BatteryAlertEngine.scheduleBackupWork(context, current)
                     ConnectionMonitor.register(context)
                 }
-                MonitorService.sync(context, current)
                 startLiveStream()
             }
         }
@@ -675,15 +682,15 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
             // cache, and setup flag survive.)
             stopAlarm()
             AlarmManagerHelper.cancelFullReminder(getApplication())
+            AlarmManagerHelper.cancelBatteryCheck(getApplication())
             ConnectionMonitor.unregister(getApplication())
             stopLiveStream()
             repository.resetToDefaults()
             BatteryAlertEngine.cancelBackupWork(getApplication())
             // Reset clears the fully-stopped flag and restores Smart
-            // Event Mode, so the monitor must come back too (code 10) —
-            // the settings collector will also fire, this is the
-            // immediate one, same pattern as the backup work above.
-            MonitorService.sync(getApplication(), repository.settings.first())
+            // Event Mode — the settings collector re-seeds the
+            // 15-minute charging check chain if the phone is
+            // charging, same pattern as the backup work above.
             // Reset also clears the fully-stopped flag, so the live
             // stream must come back too — otherwise kill-switch and
             // update changes stop arriving until the next foreground.

@@ -13,13 +13,16 @@ import kotlinx.coroutines.launch
  * It never polls: it only reacts to system events, then hands the work
  * to [BatteryAlertEngine]. ACTION_BATTERY_CHANGED is handled separately
  * by BatteryViewModel (dynamic registration — the system does not deliver
- * it to manifest receivers) and by MonitorService (code 10, always on).
+ * it to manifest receivers).
  *
- * This receiver is also the monitor service's restart net (code 10):
- * every system event that reaches it re-checks whether the service is
- * running and starts it again if it died (swipe-away, system kill) —
- * cheap no-op when it is already running, and never starts it when the
- * app is stopped or in BACKGROUND OFF mode (the gates above run first).
+ * Background design (code 12, Telegram-style — no always-on service):
+ * on plug-in this receiver starts a 15-minute AlarmManager check chain
+ * ([ACTION_BATTERY_CHECK]) that reads the battery, feeds the engine,
+ * records the ETA sample and checks WiFi, then re-schedules itself;
+ * on unplug the chain is cancelled. While discharging, the 15-minute
+ * WorkManager backup is the only watcher. Only Autostart + No
+ * restrictions are needed for the system to deliver the receiver and
+ * the alarms after a swipe-away — the app does not need to stay alive.
  *
  * Battery-drain fix (Part C, issue 8): before this fix the receiver did
  * a Firebase network GET on EVERY event — including the 5-minute 100%
@@ -29,14 +32,22 @@ import kotlinx.coroutines.launch
  * gates (fully-stopped flag, cached remote kill switch, mode) are
  * checked FIRST from DataStore with no network at all, and the Firebase
  * refresh happens only on the rare charger/boot events, never on the
- * 5-minute reminder (the 15-minute backup worker and the foreground
- * live stream refresh that cache instead).
+ * 5-minute reminder or the 15-minute charging check (the 15-minute
+ * backup worker and the foreground live stream refresh that cache
+ * instead).
  */
 class BatteryAlertReceiver : BroadcastReceiver() {
 
     companion object {
         /** 5-minute 100% repeat reminder (see AlarmManagerHelper.scheduleFullReminder). */
         const val ACTION_FULL_REMINDER = "com.smartbattery.alert.ACTION_FULL_REMINDER"
+        /**
+         * 15-minute charging check (code 12): while the charger is in,
+         * check the battery every 15 minutes — the Telegram-style
+         * replacement for the always-on service. Each firing re-schedules
+         * the next one; unplug cancels the chain.
+         */
+        const val ACTION_BATTERY_CHECK = "com.smartbattery.alert.ACTION_BATTERY_CHECK"
         /** Snooze time reached: re-ring the snoozed alarm once. */
         const val ACTION_SNOOZE = "com.smartbattery.alert.ACTION_SNOOZE"
         /** User tapped "৫ মিনিট পরে আবার" (notification action):
@@ -58,9 +69,11 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                 // Local kill switch (Part C, issue 10): fully stopped =
                 // this receiver does nothing at all on any battery
                 // event. The reminder chain is cancelled too, so no
-                // 5-minute wake-up survives the toggle.
+                // 5-minute wake-up survives the toggle — and the
+                // 15-minute charging check chain is cancelled too.
                 if (settings.appFullyStopped) {
                     AlarmManagerHelper.cancelFullReminder(context.applicationContext)
+                    AlarmManagerHelper.cancelBatteryCheck(context.applicationContext)
                     return@launch
                 }
                 // Remote kill switch, cached: already known to be off =
@@ -70,13 +83,18 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                     AlarmManagerHelper.stopAlarm()
                     AlarmManagerHelper.stopAlarmService(context.applicationContext)
                     AlarmManagerHelper.cancelFullReminder(context.applicationContext)
+                    AlarmManagerHelper.cancelBatteryCheck(context.applicationContext)
                     return@launch
                 }
                 // Refresh the remote kill switch from Firebase — but
                 // NOT on the 5-minute reminder event (a GET every
-                // 5 minutes all night). Charger plug/unplug and boot
-                // are rare, so the refresh stays there.
-                if (intent.action != ACTION_FULL_REMINDER) {
+                // 5 minutes all night) and NOT on the 15-minute
+                // charging check either (same reason). Charger
+                // plug/unplug and boot are rare, so the refresh stays
+                // there.
+                if (intent.action != ACTION_FULL_REMINDER &&
+                    intent.action != ACTION_BATTERY_CHECK
+                ) {
                     val status = FirebaseControl.fetchStatus()
                     if (status != null) {
                         repository.setRemoteStatus(!status.enabled, status.message)
@@ -91,13 +109,6 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                     // (fail-open unless the admin already turned it off
                     // once — handled by the cached check above).
                 }
-                // Always-on monitor (code 10): any system event that
-                // reaches this receiver is a chance to restart the
-                // monitor service if it died (swipe-away, system kill).
-                // Cheap no-op when it is already running; never starts
-                // it when the app is stopped or in BACKGROUND OFF mode
-                // (ensureRunning re-checks the settings itself).
-                MonitorService.ensureRunning(context.applicationContext)
                 when (intent.action) {
                     ACTION_SNOOZE_REQUEST -> {
                         // User tapped "৫ মিনিট পরে আবার" on the
@@ -150,6 +161,10 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                         )
                         repository.clearFired()
                         AlarmManagerHelper.cancelFullReminder(context.applicationContext)
+                        // Charging check chain ends with the charger:
+                        // cancel the pending 15-minute check so no
+                        // wake-up survives the unplug.
+                        AlarmManagerHelper.cancelBatteryCheck(context.applicationContext)
                         // The charger is out, so a battery snooze's job
                         // is done — cancel it. A connection snooze was
                         // explicitly asked for, so it is left alone.
@@ -175,6 +190,15 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                         // Only in Smart Event Mode — BACKGROUND OFF promises
                         // no automatic checks.
                         val info = BatteryManagerHelper.readCurrent(context.applicationContext)
+                        if (info != null && info.isCharging &&
+                            settings.mode == OperatingMode.SMART_EVENT
+                        ) {
+                            // Re-seed the 15-minute charging check chain
+                            // too: a reboot while plugged in must not
+                            // leave charging unwatched until the next
+                            // plug event.
+                            AlarmManagerHelper.scheduleBatteryCheck(context.applicationContext)
+                        }
                         if (info != null && info.isCharging && info.levelPercent >= 100 &&
                             settings.mode == OperatingMode.SMART_EVENT &&
                             settings.repeatFullReminder
@@ -196,7 +220,54 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                             )
                             BatteryAlertEngine.onBatteryChanged(context.applicationContext, settings, info)
                             ChargeSessionTracker.onReading(context.applicationContext, info)
+                            // First ETA sample of this session, right
+                            // away (the 15-minute checks add the rest).
+                            SettingsRepository(context.applicationContext).recordChargeSample(
+                                System.currentTimeMillis(), info.levelPercent, true
+                            )
+                            // Charging check chain (code 12): while the
+                            // charger is in, check the battery every
+                            // 15 minutes — the Telegram-style
+                            // replacement for the always-on service.
+                            // Only in Smart Event Mode; BACKGROUND OFF
+                            // promises no automatic checks.
+                            if (settings.mode == OperatingMode.SMART_EVENT) {
+                                AlarmManagerHelper.scheduleBatteryCheck(context.applicationContext)
+                            }
                         }
+                    }
+                    ACTION_BATTERY_CHECK -> {
+                        // 15-minute charging check (code 12): the
+                        // Telegram-style replacement for the always-on
+                        // service. While the charger is in, the chain
+                        // re-schedules itself every 15 minutes; unplug
+                        // cancels it (POWER_DISCONNECTED above). The
+                        // fully-stopped / remote kill-switch gates
+                        // above already ran, so a stopped app never
+                        // checks.
+                        val info = BatteryManagerHelper.readCurrent(context.applicationContext)
+                        if (info != null && info.isCharging) {
+                            BatteryAlertEngine.onBatteryChanged(
+                                context.applicationContext, settings, info
+                            )
+                            ChargeSessionTracker.onReading(context.applicationContext, info)
+                            SettingsRepository(context.applicationContext).recordChargeSample(
+                                System.currentTimeMillis(), info.levelPercent, true
+                            )
+                            BatteryWidgetProvider.updateAll(context.applicationContext, info)
+                            ConnectionAlertEngine.checkWifiTransition(
+                                context.applicationContext, settings
+                            )
+                            // Chain the next check in 15 minutes.
+                            // One-shot + re-schedule (not setRepeating):
+                            // unplug cancels the pending one and the
+                            // chain stops cleanly.
+                            AlarmManagerHelper.scheduleBatteryCheck(context.applicationContext)
+                        }
+                        // Not charging (or unreadable): the chain ends
+                        // — no re-schedule. The next plug-in, boot,
+                        // app-open, or the 15-minute backup worker
+                        // re-seeds it.
                     }
                     ACTION_FULL_REMINDER -> {
                         // 100% repeat: only in Smart Event Mode, while
