@@ -93,7 +93,7 @@ Custom % ঘরে ৩০ বা তার কম % (যেমন ১০) বস
 - চেক প্রথমে Firebase-এর `smartbattery/update` নোড থেকে `{versionCode, versionName, apkUrl, notes}` পড়ে (নিচের Firebase কন্ট্রোল দেখো); Firebase না পেলে আগের `https://menarul.cc.cd/battery-update/version.json`-ই fallback হিসেবে দেখে। নতুন versionCode থাকলে বাংলায় ডায়ালগ আসে — "নতুন আপডেট এসেছে — ডাউনলোড ও ইনস্টল করো" চাপলেই APK নামবে আর সিস্টেমের ইনস্টল প্রম্পট আসবে।
 - প্রথমবার Android "অজানা অ্যাপ ইনস্টল" অনুমতি চাইতে পারে — সিস্টেমের স্ক্রিনেই দিতে হয় (manifest-এ `REQUEST_INSTALL_PACKAGES` আছে বলে)।
 - **সীমা, সৎভাবে:** অ্যাপ নিজে নিজের বাগ ঠিক করতে পারে না — নতুন ভার্সন আসলে নিজে থেকে জানাবে আর এক চাপে ইনস্টল করতে দেবে; বাগের ফিক্স নতুন বিল্ডেই আসে। আপডেট চেক অফলাইনে চুপচাপ ব্যর্থ হয় — কোনো এরর চাপিয়ে দেওয়া হয় না।
-- **সার্ভার সাইড:** version.json + APK menarul.cc.cd-তে বসানো আছে (এখন versionCode 10)। পরের রিলিজের versionCode 10-এর চেয়ে বড় হতেই হবে (যেমন 11), নাহলে কোনো আপডেট দেখাবে না — versionName যত ছোটই হোক না কেন।
+- **সার্ভার সাইড:** version.json + APK menarul.cc.cd-তে বসানো আছে (এখন versionCode 11)। পরের রিলিজের versionCode 11-এর চেয়ে বড় হতেই হবে (যেমন 12), নাহলে কোনো আপডেট দেখাবে না — versionName যত ছোটই হোক না কেন।
 
 ## Firebase কন্ট্রোল — অ্যাডমিন + ইউজার
 
@@ -204,7 +204,7 @@ console.firebase.google.com → menarultech প্রজেক্ট → বা�
 | Gradle wrapper | 8.9 |
 | compileSdk / targetSdk | 35 |
 | minSdk | 26 |
-| versionCode / versionName | 10 / 0000000001 |
+| versionCode / versionName | 11 / 0000000001 |
 | DataStore Preferences | 1.3.0 |
 | WorkManager | 2.12.0 |
 | Shizuku API | 13.1.5 |
@@ -306,7 +306,7 @@ SmartBatteryAlertPro/
 
 | মডিউল | অ্যাপ | প্যাকেজ | ভার্সন |
 |---|---|---|---|
-| `app/` | Smart Battery Alert Pro (ইউজার অ্যাপ) | `com.smartbattery.alert` | versionCode 10 / 0000000001 |
+| `app/` | Smart Battery Alert Pro (ইউজার অ্যাপ) | `com.smartbattery.alert` | versionCode 11 / 0000000001 |
 | `admin/` | SBA Admin (অ্যাডমিন অ্যাপ) | `com.smartbattery.admin` | versionCode 1 / 1.0 |
 
 মূল ফাইলগুলো কী করে (বিস্তারিত ফাইল তালিকা নিচে):

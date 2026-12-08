@@ -159,6 +159,13 @@ class SettingsRepository(private val context: Context) {
         val HISTORY = stringPreferencesKey("charge_history")
         /** Open session, if charging: "startMs|startPct". Absent = no open session. */
         val SESSION_START = stringPreferencesKey("charge_session_start")
+        /** Charging-rate samples for the ETA card: "timeMs|percent;...".
+            Written by MonitorService while charging (code 11) so the
+            ETA is ready the moment the app reopens after a swipe-kill. */
+        val CHARGE_SAMPLES = stringPreferencesKey("charge_samples")
+
+        /** Max ETA samples kept (about one sample per % step — far more than an hour of charging). */
+        const val MAX_CHARGE_SAMPLES = 120
         /** Last known WiFi+internet state ("on"/"off"); absent = never checked yet. */
         val LAST_WIFI_STATE = stringPreferencesKey("last_wifi_state")
         /** True once the first-launch permission checklist was shown and dismissed. */
@@ -439,6 +446,54 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun clearChargeHistory() {
         context.dataStore.edit { it.remove(Keys.HISTORY) }
+    }
+
+    /**
+     * Charging-rate samples for the ETA card (code 11): the level
+     * samples the dashboard ETA is computed from. They used to live
+     * only in the ViewModel's memory, so a swipe-kill wiped them and
+     * the ETA showed "Calculating…" until new samples grew after
+     * reopening. The always-on MonitorService writes them while
+     * charging; the ViewModel reads them back on launch.
+     * Encoding mirrors the history key: "timeMs|percent;...".
+     */
+    suspend fun loadChargeSamples(): List<Pair<Long, Int>> {
+        val parsed = parseChargeSamples(
+            context.dataStore.data.first()[Keys.CHARGE_SAMPLES].orEmpty()
+        )
+        val now = System.currentTimeMillis()
+        return parsed.filter { it.first >= now - ChargingEstimator.RETENTION_MS }
+            .takeLast(Keys.MAX_CHARGE_SAMPLES)
+    }
+
+    /** Records one charging sample. A non-charging reading clears the
+     * stored samples (a new session starts fresh, like the ViewModel).
+     * Same % as the last stored sample = no-op, so no duplicates can
+     * grow. Only the MonitorService writes — the ViewModel only reads
+     * on launch — so two writers can never race each other. */
+    suspend fun recordChargeSample(nowMs: Long, percent: Int, isCharging: Boolean) {
+        context.dataStore.edit { prefs ->
+            if (!isCharging || percent < 0) {
+                if (prefs.contains(Keys.CHARGE_SAMPLES)) prefs.remove(Keys.CHARGE_SAMPLES)
+                return@edit
+            }
+            val stored = parseChargeSamples(prefs[Keys.CHARGE_SAMPLES].orEmpty())
+            if (stored.lastOrNull()?.second == percent) return@edit
+            val updated = (stored + (nowMs to percent))
+                .filter { it.first >= nowMs - ChargingEstimator.RETENTION_MS }
+                .takeLast(Keys.MAX_CHARGE_SAMPLES)
+            prefs[Keys.CHARGE_SAMPLES] = updated.joinToString(";") { "${it.first}|${it.second}" }
+        }
+    }
+
+    private fun parseChargeSamples(raw: String): List<Pair<Long, Int>> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(";").mapNotNull { entry ->
+            val parts = entry.split("|")
+            val time = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+            val percent = parts.getOrNull(1)?.toIntOrNull() ?: return@mapNotNull null
+            if (percent !in 0..100) null else time to percent
+        }.sortedBy { it.first }
     }
 
     private fun parseHistory(raw: String): List<ChargeSession> {

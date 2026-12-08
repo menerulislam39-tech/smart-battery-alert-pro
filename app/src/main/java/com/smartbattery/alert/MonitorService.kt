@@ -127,6 +127,15 @@ class MonitorService : Service() {
             serviceScope.launch {
                 BatteryAlertEngine.handleReading(context.applicationContext, info)
                 ChargeSessionTracker.onReading(context.applicationContext, info)
+                // ETA samples (code 11): persist the charging-rate
+                // samples so the dashboard ETA is ready the moment the
+                // app reopens after a swipe-kill — the ViewModel used
+                // to keep them only in memory, so they died with the
+                // process and the ETA showed "Calculating…" until new
+                // samples grew.
+                SettingsRepository(context.applicationContext).recordChargeSample(
+                    System.currentTimeMillis(), info.levelPercent, info.isCharging
+                )
             }
             BatteryWidgetProvider.updateAll(context.applicationContext, info)
         }

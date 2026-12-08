@@ -274,6 +274,31 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     init {
         val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         application.applicationContext.registerReceiver(batteryReceiver, filter)
+        // ETA samples (code 11): the always-on service persists the
+        // charging-rate samples while charging, so the ETA is ready
+        // the moment the app reopens after a swipe-kill instead of
+        // "Calculating…" until new samples grow. Merge with anything
+        // sampled since launch (the sticky delivery may have run
+        // first): time order, no duplicate % steps. The merge runs on
+        // the main thread, like updateEstimate, so the deque is never
+        // touched from two threads at once.
+        viewModelScope.launch {
+            val stored = repository.loadChargeSamples()
+            if (stored.isNotEmpty()) {
+                val merged = (chargeSamples + stored)
+                    .sortedBy { it.first }
+                    .fold(ArrayDeque<Pair<Long, Int>>()) { acc, s ->
+                        if (acc.lastOrNull()?.second != s.second) acc.addLast(s)
+                        acc
+                    }
+                while (merged.isNotEmpty() &&
+                    merged.first().first < System.currentTimeMillis() - ChargingEstimator.RETENTION_MS
+                ) merged.removeFirst()
+                chargeSamples.clear()
+                chargeSamples.addAll(merged)
+                if (_battery.value.levelPercent >= 0) updateEstimate(_battery.value)
+            }
+        }
         refreshNow()
         NotificationHelper.createChannels(application.applicationContext)
         // "Loaded" flips on the first real DataStore emission — the
