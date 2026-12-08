@@ -1,0 +1,146 @@
+package com.smartbattery.alert.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.smartbattery.alert.AlarmManagerHelper
+import com.smartbattery.alert.AppSettings
+import com.smartbattery.alert.BatteryInfo
+import com.smartbattery.alert.BatteryManagerHelper
+import com.smartbattery.alert.BatteryViewModel
+import com.smartbattery.alert.OperatingMode
+import com.smartbattery.alert.ui.components.BatteryRing
+import com.smartbattery.alert.ui.theme.DangerRed
+import com.smartbattery.alert.ui.theme.ElectricGreen
+
+@Composable
+fun DashboardScreen(
+    battery: BatteryInfo,
+    settings: AppSettings,
+    alarmPlaying: Boolean,
+    notificationGranted: Boolean,
+    viewModel: BatteryViewModel,
+    onOpenSettings: () -> Unit,
+    onOpenSetup: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Smart Battery Alert Pro", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(16.dp))
+        BatteryRing(levelPercent = battery.levelPercent)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = when {
+                battery.isFull -> "Full"
+                battery.isCharging -> "Charging"
+                else -> "Discharging"
+            },
+            style = MaterialTheme.typography.titleMedium,
+            color = if (battery.isCharging) ElectricGreen else MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(Modifier.height(16.dp))
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                InfoRow("Charging type", BatteryManagerHelper.chargingTypeLabel(battery.chargingType))
+                InfoRow(
+                    "Temperature",
+                    if (battery.temperatureCelsius.isNaN()) "—" else "%.1f °C".format(battery.temperatureCelsius)
+                )
+                InfoRow(
+                    "Voltage",
+                    if (battery.voltageVolts.isNaN()) "—" else "%.2f V".format(battery.voltageVolts)
+                )
+                InfoRow(
+                    "Mode",
+                    if (settings.mode == OperatingMode.SMART_EVENT) "Smart Event Mode" else "Background OFF (manual)"
+                )
+                InfoRow("Alarm", if (alarmPlaying) "RINGING" else "Idle")
+                InfoRow(
+                    "Notification permission",
+                    if (notificationGranted) "Granted" else "Not granted — tap Setup"
+                )
+                InfoRow(
+                    "Background monitoring",
+                    if (settings.mode == OperatingMode.SMART_EVENT) {
+                        if (settings.backupChecking) "Event-driven + 15-min backup" else "Event-driven only"
+                    } else {
+                        "OFF — Check Now only"
+                    }
+                )
+                InfoRow(
+                    "Alarm volume",
+                    "%.0f%% of phone Alarm Volume (never changed by this app)".format(
+                        AlarmManagerHelper.alarmVolumeFraction(
+                            androidx.compose.ui.platform.LocalContext.current
+                        ) * 100
+                    )
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { viewModel.refreshNow() }) { Text("Check Now") }
+            OutlinedButton(onClick = { viewModel.testNotification() }) { Text("Test Notification") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { viewModel.testAlarm() }) { Text("Test Alarm") }
+            Button(
+                onClick = { viewModel.stopAlarm() },
+                enabled = alarmPlaying,
+                colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+            ) { Text("Stop Alarm") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onOpenSettings) { Text("Settings") }
+            OutlinedButton(onClick = onOpenSetup) { Text("Advanced Setup") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Android and Xiaomi HyperOS may delay background events. " +
+                "See Advanced Setup — no app can guarantee every background event.",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+        )
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f))
+        Text(value)
+    }
+}
