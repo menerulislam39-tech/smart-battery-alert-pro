@@ -18,14 +18,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.smartbattery.alert.AlarmManagerHelper
 import com.smartbattery.alert.AppSettings
 import com.smartbattery.alert.BatteryInfo
 import com.smartbattery.alert.BatteryManagerHelper
 import com.smartbattery.alert.BatteryViewModel
+import com.smartbattery.alert.ChargingEstimate
 import com.smartbattery.alert.OperatingMode
 import com.smartbattery.alert.ui.components.BatteryRing
 import com.smartbattery.alert.ui.theme.DangerRed
@@ -37,6 +40,7 @@ fun DashboardScreen(
     settings: AppSettings,
     alarmPlaying: Boolean,
     notificationGranted: Boolean,
+    estimate: ChargingEstimate,
     viewModel: BatteryViewModel,
     onOpenSettings: () -> Unit,
     onOpenSetup: () -> Unit
@@ -58,10 +62,15 @@ fun DashboardScreen(
                 battery.isCharging -> "Charging"
                 else -> "Discharging"
             },
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.headlineSmall,
             color = if (battery.isCharging) ElectricGreen else MaterialTheme.colorScheme.onBackground
         )
         Spacer(Modifier.height(16.dp))
+
+        if (battery.isCharging && !battery.isFull && battery.levelPercent in 0..99) {
+            ChargingEstimateCard(estimate = estimate)
+            Spacer(Modifier.height(16.dp))
+        }
 
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -131,6 +140,68 @@ fun DashboardScreen(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
         )
+    }
+}
+
+@Composable
+private fun ChargingEstimateCard(estimate: ChargingEstimate) {
+    val context = LocalContext.current
+    val timeFormat = remember(context) {
+        android.text.format.DateFormat.getTimeFormat(context)
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Charging estimate", style = MaterialTheme.typography.titleMedium)
+            when (val e = estimate) {
+                is ChargingEstimate.Ready -> {
+                    EstimateRow("Charging speed", "%.1f %%/min".format(e.ratePercentPerMin))
+                    EstimateRow("Full in", "~${e.minutesToFull} min")
+                    EstimateRow(
+                        "Ready at",
+                        timeFormat.format(java.util.Date(e.readyAtMillis))
+                    )
+                    if (e.nextThresholdPercent != null && e.minutesToNextThreshold != null) {
+                        EstimateRow("${e.nextThresholdPercent}% in", "~${e.minutesToNextThreshold} min")
+                    }
+                    if (e.currentMa != null) {
+                        val power = e.powerWatts?.let { " · %.1f W".format(it) }.orEmpty()
+                        EstimateRow("Charging current", "${e.currentMa} mA$power")
+                    }
+                    Text(
+                        "Estimate from the recent charging rate — it moves if charging slows down near full.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+                    )
+                }
+                ChargingEstimate.Calculating -> {
+                    Text(
+                        "Calculating… — the level has to rise 1% first.",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                }
+                ChargingEstimate.NotCharging -> {
+                    // Unreachable: the card is only shown while charging.
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EstimateRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+        )
+        Text(value, style = MaterialTheme.typography.titleMedium)
     }
 }
 

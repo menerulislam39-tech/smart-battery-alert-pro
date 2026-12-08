@@ -87,6 +87,19 @@ fun SetupScreen(onBack: () -> Unit) {
                 context.startActivity(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
             }
         )
+        SetupStep(
+            title = "6. Lock-screen alarm screen (Android 14+)",
+            body = "When a threshold fires, the big alarm screen should appear over the lock screen. " +
+                "If it does not, open notification settings and turn on full-screen notifications for this app. " +
+                "If it stays off, you still get a high-priority heads-up notification instead.",
+            button = "Open notification settings",
+            onClick = {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                }
+                context.startActivity(intent)
+            }
+        )
         Text(
             "Root / system-app installation is documented in README.md only. " +
                 "This app never modifies system partitions and never obtains root access itself.",

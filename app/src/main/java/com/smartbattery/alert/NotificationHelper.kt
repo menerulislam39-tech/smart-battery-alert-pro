@@ -1,5 +1,6 @@
 package com.smartbattery.alert
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -18,6 +19,13 @@ object NotificationHelper {
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // A channel created by an older install keeps its old settings:
+        // re-creating it changes nothing. So delete the alarm channel once
+        // if it does not have lock-screen visibility PUBLIC, then the
+        // create below makes a fresh one with the right visibility.
+        if (manager.getNotificationChannel(CHANNEL_ALARM)?.lockscreenVisibility != Notification.VISIBILITY_PUBLIC) {
+            manager.deleteNotificationChannel(CHANNEL_ALARM)
+        }
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_BATTERY,
@@ -30,7 +38,11 @@ object NotificationHelper {
                 CHANNEL_ALARM,
                 context.getString(R.string.notification_channel_alarm),
                 NotificationManager.IMPORTANCE_HIGH
-            ).apply { description = "Full battery alarm" }
+            ).apply {
+                description = "Full battery alarm"
+                // The alarm screen must be readable on the lock screen.
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
         )
     }
 
@@ -63,8 +75,18 @@ object NotificationHelper {
         NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BATTERY, notification)
     }
 
-    /** Ongoing alarm notification with a Stop action. Used by AlarmService while it rings. */
-    fun alarmNotification(context: Context): android.app.Notification {
+    /**
+     * Ongoing alarm notification with a Stop action. Used by AlarmService while it rings.
+     *
+     * The notification carries a full-screen intent for [AlarmActivity]:
+     * when the alarm fires, Android opens the big "চার্জ থেকে খুলো" screen
+     * even over the lock screen (needs USE_FULL_SCREEN_INTENT, declared in
+     * the manifest for Android 14+). If the system/user has not granted the
+     * full-screen intent, this same notification still arrives as a
+     * high-priority heads-up notification, and tapping it opens the
+     * alarm screen.
+     */
+    fun alarmNotification(context: Context, percent: Int): android.app.Notification {
         createChannels(context)
         val stopIntent = Intent(context, AlarmService::class.java)
             .setAction(AlarmService.ACTION_STOP)
@@ -72,12 +94,24 @@ object NotificationHelper {
             context, 1, stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val fullScreenIntent = Intent(context, AlarmActivity::class.java).apply {
+            putExtra(AlarmActivity.EXTRA_PERCENT, percent)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val fullScreenPending = PendingIntent.getActivity(
+            context, 2, fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val percentBn = toBengaliDigits(percent)
         return NotificationCompat.Builder(context, CHANNEL_ALARM)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(context.getString(R.string.alarm_playing))
-            .setContentText("Battery reached 100% — tap Stop Alarm")
+            .setContentTitle("চার্জ থেকে খুলো")
+            .setContentText("ব্যাটারি $percentBn% হয়েছে — চার্জার খুলে ফেলো")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(openAppIntent(context))
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setFullScreenIntent(fullScreenPending, true)
+            .setContentIntent(fullScreenPending)
             .addAction(android.R.drawable.ic_media_pause, context.getString(R.string.stop_alarm), stopPending)
             .setOngoing(true)
             .build()

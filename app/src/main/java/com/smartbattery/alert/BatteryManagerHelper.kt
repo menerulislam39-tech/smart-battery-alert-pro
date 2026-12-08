@@ -13,7 +13,9 @@ data class BatteryInfo(
     val chargingType: ChargingType,
     val temperatureCelsius: Float,
     val voltageVolts: Float,
-    val health: Int
+    val health: Int,
+    /** Charging current in mA, if the device reports it; null otherwise. */
+    val chargingCurrentMa: Int?
 ) {
     companion object {
         val UNKNOWN = BatteryInfo(
@@ -23,7 +25,8 @@ data class BatteryInfo(
             chargingType = ChargingType.NONE,
             temperatureCelsius = Float.NaN,
             voltageVolts = Float.NaN,
-            health = BatteryManager.BATTERY_HEALTH_UNKNOWN
+            health = BatteryManager.BATTERY_HEALTH_UNKNOWN,
+            chargingCurrentMa = null
         )
     }
 }
@@ -38,11 +41,11 @@ object BatteryManagerHelper {
             null,
             IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         ) ?: return null
-        return fromIntent(intent)
+        return fromIntent(intent, context)
     }
 
     /** Parses a battery intent (sticky ACTION_BATTERY_CHANGED or a delivered copy). */
-    fun fromIntent(intent: Intent): BatteryInfo {
+    fun fromIntent(intent: Intent, context: Context? = null): BatteryInfo {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         val percent = if (level >= 0 && scale > 0) (level * 100 / scale) else -1
@@ -64,8 +67,24 @@ object BatteryManagerHelper {
                 .takeIf { it != Int.MIN_VALUE }?.div(10f) ?: Float.NaN,
             voltageVolts = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, Int.MIN_VALUE)
                 .takeIf { it != Int.MIN_VALUE }?.div(1000f) ?: Float.NaN,
-            health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
+            health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN),
+            chargingCurrentMa = chargingCurrentMa(context)
         )
+    }
+
+    /**
+     * Instantaneous charging current in mA, from BatteryManager.
+     * The sign convention differs between devices (some report negative
+     * while charging), so the absolute value is used — this is only ever
+     * shown while charging. Returns null when the device does not report
+     * a current (many phones do not).
+     */
+    fun chargingCurrentMa(context: Context?): Int? {
+        if (context == null) return null
+        val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val microAmps = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        if (microAmps == Int.MIN_VALUE || microAmps == 0) return null
+        return kotlin.math.abs(microAmps) / 1000
     }
 
     fun chargingTypeLabel(type: ChargingType): String = when (type) {

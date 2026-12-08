@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -23,6 +24,12 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     private val _battery = MutableStateFlow(BatteryInfo.UNKNOWN)
     val battery: StateFlow<BatteryInfo> = _battery
 
+    private val _chargingEstimate = MutableStateFlow<ChargingEstimate>(ChargingEstimate.NotCharging)
+    val chargingEstimate: StateFlow<ChargingEstimate> = _chargingEstimate
+
+    /** Level samples (time + %) kept only while charging, for the ETA rate. */
+    private val chargeSamples = ArrayDeque<Pair<Long, Int>>()
+
     private val _alarmPlaying = MutableStateFlow(false)
     val alarmPlaying: StateFlow<Boolean> = _alarmPlaying
 
@@ -35,8 +42,9 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
-                val info = BatteryManagerHelper.fromIntent(intent)
+                val info = BatteryManagerHelper.fromIntent(intent, context.applicationContext)
                 _battery.value = info
+                updateEstimate(info)
                 BatteryAlertEngine.handleReading(context.applicationContext, info)
             }
         }
@@ -48,10 +56,14 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         refreshNow()
         NotificationHelper.createChannels(application.applicationContext)
         viewModelScope.launch {
-            BatteryAlertEngine.scheduleBackupWork(
-                application.applicationContext,
-                settings.value
-            )
+            // Follow the real settings: if the user turns backup checking
+            // off, the work must be cancelled even without another tap.
+            settings.collect { current ->
+                BatteryAlertEngine.scheduleBackupWork(
+                    application.applicationContext,
+                    current
+                )
+            }
         }
     }
 
@@ -65,10 +77,48 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     /** Manual Check Now — the only check that happens in BACKGROUND OFF mode. */
     fun refreshNow() {
         val info = BatteryManagerHelper.readCurrent(getApplication())
-        if (info != null) _battery.value = info
+        if (info != null) {
+            _battery.value = info
+            updateEstimate(info)
+        }
         _notificationPermission.value =
             NotificationHelper.hasPermission(getApplication())
         _alarmPlaying.value = AlarmManagerHelper.isPlaying
+    }
+
+    /**
+     * Feeds one battery reading into the ETA sampler. Samples are kept
+     * only while charging; unplugging (or a level drop) clears them so a
+     * new charging session never inherits the old session's rate.
+     */
+    private fun updateEstimate(info: BatteryInfo) {
+        val now = System.currentTimeMillis()
+        if (!info.isCharging || info.isFull || info.levelPercent < 0) {
+            chargeSamples.clear()
+            _chargingEstimate.value = ChargingEstimate.NotCharging
+            return
+        }
+        val last = chargeSamples.lastOrNull()
+        if (last != null && info.levelPercent < last.second) chargeSamples.clear()
+        if (chargeSamples.lastOrNull()?.second != info.levelPercent) {
+            chargeSamples.addLast(now to info.levelPercent)
+        }
+        while (chargeSamples.isNotEmpty() &&
+            chargeSamples.first().first < now - ChargingEstimator.WINDOW_MS
+        ) {
+            chargeSamples.removeFirst()
+        }
+        val enabledThresholds = settings.value.thresholds
+            .filter { it.enabled }
+            .map { it.percent }
+        _chargingEstimate.value = ChargingEstimator.estimate(
+            samples = chargeSamples.toList(),
+            levelPercent = info.levelPercent,
+            enabledThresholds = enabledThresholds,
+            nowMs = now,
+            currentMa = info.chargingCurrentMa,
+            voltageVolts = info.voltageVolts
+        )
     }
 
     fun setMode(mode: OperatingMode) {

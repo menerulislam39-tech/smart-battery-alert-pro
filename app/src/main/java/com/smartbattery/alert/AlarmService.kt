@@ -17,6 +17,8 @@ class AlarmService : Service() {
         const val ACTION_START = "com.smartbattery.alert.ACTION_START_ALARM"
         const val ACTION_STOP = "com.smartbattery.alert.ACTION_STOP_ALARM"
         const val EXTRA_TONE_URI = "tone_uri"
+        /** Battery % that fired the alarm (e.g. 85 or 100), shown on the alarm screen. */
+        const val EXTRA_PERCENT = "percent"
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -26,9 +28,10 @@ class AlarmService : Service() {
             ACTION_START -> {
                 val tone = intent.getStringExtra(EXTRA_TONE_URI)?.let { Uri.parse(it) }
                     ?: AlarmManagerHelper.alarmToneUri(this, null)
+                val percent = intent.getIntExtra(EXTRA_PERCENT, 100)
                 startForeground(
                     NotificationHelper.NOTIFICATION_ID_ALARM,
-                    NotificationHelper.alarmNotification(this)
+                    NotificationHelper.alarmNotification(this, percent)
                 )
                 AlarmManagerHelper.startAlarm(this, tone)
             }

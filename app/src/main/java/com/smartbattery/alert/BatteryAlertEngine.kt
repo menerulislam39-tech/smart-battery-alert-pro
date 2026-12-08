@@ -102,7 +102,7 @@ object BatteryAlertEngine {
                 AlarmManagerHelper.vibrateOnce(context)
             }
             if (threshold.alarm && settings.alarmSound) {
-                AlarmManagerHelper.startAlarmService(context, settings.alarmToneUri)
+                AlarmManagerHelper.startAlarmService(context, settings.alarmToneUri, threshold.percent)
             }
         }
     }

@@ -45,12 +45,14 @@ class MainActivity : ComponentActivity() {
                     val settings by viewModel.settings.collectAsState()
                     val alarmPlaying by viewModel.alarmPlaying.collectAsState()
                     val notificationGranted by viewModel.notificationPermission.collectAsState()
+                    val estimate by viewModel.chargingEstimate.collectAsState()
                     when (screen) {
                         Screen.DASHBOARD -> DashboardScreen(
                             battery = battery,
                             settings = settings,
                             alarmPlaying = alarmPlaying,
                             notificationGranted = notificationGranted,
+                            estimate = estimate,
                             viewModel = viewModel,
                             onOpenSettings = { screen = Screen.SETTINGS },
                             onOpenSetup = { screen = Screen.SETUP }
