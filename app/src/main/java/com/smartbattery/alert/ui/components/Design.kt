@@ -122,8 +122,11 @@ fun GlowCard(
 @Composable
 fun ShieldCheckIcon(modifier: Modifier = Modifier, size: Dp = 96.dp) {
     Canvas(modifier = modifier.size(size)) {
-        val w = size.width
-        val h = size.height
+        // NOTE: the composable's `size` param is a Dp, so it shadows
+        // DrawScope.size here — convert it to px instead of using
+        // .width/.height (those exist on DrawScope's Size, not on Dp).
+        val w = size.toPx()
+        val h = size.toPx()
         val shield = Path().apply {
             moveTo(w * 0.5f, h * 0.02f)
             lineTo(w * 0.96f, h * 0.16f)
