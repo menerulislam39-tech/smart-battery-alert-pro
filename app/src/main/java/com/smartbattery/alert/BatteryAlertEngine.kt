@@ -51,6 +51,9 @@ object BatteryAlertEngine {
         if (settings.mode != OperatingMode.SMART_EVENT) return
         if (info.levelPercent < 0) return
         val repository = SettingsRepository(context.applicationContext)
+        // Admin kill switch (Firebase, cached): while the app is off,
+        // no threshold, overheat, or reminder fires from any path.
+        if (repository.remoteDisabled.first()) return
         val fired = repository.firedThresholds.first().toMutableSet()
 
         // A level drop below a fired threshold re-arms it.

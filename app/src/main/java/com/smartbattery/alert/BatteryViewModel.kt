@@ -80,6 +80,26 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repository.setSetupDone(true) }
     }
 
+    /** Admin kill switch from Firebase (null = not checked yet). */
+    private val _remoteStatus = MutableStateFlow<RemoteStatus?>(null)
+    val remoteStatus: StateFlow<RemoteStatus?> = _remoteStatus
+
+    /** Reads the admin kill switch from Firebase. Fail-open: on any
+        error the previous state stays, so an offline phone never kills
+        the app. While off, a ringing alarm is stopped right away. */
+    fun checkRemoteStatus() {
+        viewModelScope.launch {
+            val status = FirebaseControl.fetchStatus() ?: return@launch
+            _remoteStatus.value = status
+            repository.setRemoteStatus(!status.enabled, status.message)
+            if (!status.enabled) {
+                AlarmManagerHelper.stopAlarm()
+                AlarmManagerHelper.stopAlarmService(getApplication())
+                AlarmManagerHelper.cancelFullReminder(getApplication())
+            }
+        }
+    }
+
     /** Dynamic receiver: ACTION_BATTERY_CHANGED is sticky and only works this way. */
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -155,6 +175,9 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         _canInstallUnknownApps.value =
             PermissionChecker.canInstallUnknownApps(getApplication())
         _alarmPlaying.value = AlarmManagerHelper.isPlaying
+        // Re-read the admin kill switch every time the app comes back
+        // to the foreground.
+        checkRemoteStatus()
     }
 
     /**
@@ -265,10 +288,22 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repository.clearChargeHistory() }
     }
 
-    /** Checks menarul.cc.cd for a newer version. Silent when up to date or offline. */
+    /** Checks Firebase first, then menarul.cc.cd as fallback.
+        Silent when up to date or offline. */
     fun checkForUpdate(manual: Boolean) {
         viewModelScope.launch {
             if (manual) _updateCheckStatus.value = "চেক করা হচ্ছে…"
+            val remote = FirebaseControl.fetchRemoteUpdate()
+            if (remote != null) {
+                val installed = AppUpdater.installedVersionCode(getApplication())
+                if (remote.versionCode > installed) {
+                    _updateAvailable.value = remote
+                    _updateCheckStatus.value = "নতুন ভার্সন পাওয়া গেছে: ${remote.versionName}"
+                } else {
+                    _updateCheckStatus.value = "তুমি লেটেস্ট ভার্সনে আছো"
+                }
+                return@launch
+            }
             when (val result = AppUpdater.check(getApplication())) {
                 is UpdateCheckResult.Available -> {
                     _updateAvailable.value = result.info

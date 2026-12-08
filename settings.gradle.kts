@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "SmartBatteryAlertPro"
 include(":app")
+include(":admin")

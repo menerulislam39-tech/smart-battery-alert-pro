@@ -151,6 +151,11 @@ class SettingsRepository(private val context: Context) {
         val LAST_WIFI_STATE = stringPreferencesKey("last_wifi_state")
         /** True once the first-launch permission checklist was shown and dismissed. */
         val SETUP_DONE = booleanPreferencesKey("setup_done")
+        /** Last kill-switch state fetched from Firebase (cached so the
+            manifest receiver and the backup worker can honour it even
+            when the app process was never opened). */
+        val REMOTE_DISABLED = booleanPreferencesKey("remote_disabled")
+        val REMOTE_MESSAGE = stringPreferencesKey("remote_message")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -269,6 +274,22 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSetupDone(done: Boolean) {
         context.dataStore.edit { it[Keys.SETUP_DONE] = done }
+    }
+
+    /** Last known kill-switch state from Firebase (false = app is on). */
+    val remoteDisabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.REMOTE_DISABLED] ?: false
+    }
+
+    val remoteMessage: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[Keys.REMOTE_MESSAGE].orEmpty()
+    }
+
+    suspend fun setRemoteStatus(disabled: Boolean, message: String) {
+        context.dataStore.edit {
+            it[Keys.REMOTE_DISABLED] = disabled
+            it[Keys.REMOTE_MESSAGE] = message
+        }
     }
 
     /** True while an overheat episode is already alerted. */

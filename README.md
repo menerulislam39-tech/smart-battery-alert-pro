@@ -89,10 +89,69 @@ Settings → Alarm → "বাংলায় ভয়েসে বলো" চ�
 ইউজার নিজে অ্যাপ থেকেই আপডেট করতে পারবে — নতুন করে APK খুঁজে ইনস্টল করতে হয় না:
 
 - অ্যাপ খুললে নিজে থেকে একবার চেক করে (অনলাইনে থাকলে); Settings → অ্যাপ আপডেট → "আপডেট চেক করো" চাপলেও চেক হয়।
-- চেক শুধু `https://menarul.cc.cd/battery-update/version.json` থেকে `{versionCode, versionName, apkUrl, notes}` পড়ে। নতুন versionCode থাকলে বাংলায় ডায়ালগ আসে — "নতুন আপডেট এসেছে — ডাউনলোড ও ইনস্টল করো" চাপলেই APK নামবে আর সিস্টেমের ইনস্টল প্রম্পট আসবে।
+- চেক প্রথমে Firebase-এর `smartbattery/update` নোড থেকে `{versionCode, versionName, apkUrl, notes}` পড়ে (নিচের Firebase কন্ট্রোল দেখো); Firebase না পেলে আগের `https://menarul.cc.cd/battery-update/version.json`-ই fallback হিসেবে দেখে। নতুন versionCode থাকলে বাংলায় ডায়ালগ আসে — "নতুন আপডেট এসেছে — ডাউনলোড ও ইনস্টল করো" চাপলেই APK নামবে আর সিস্টেমের ইনস্টল প্রম্পট আসবে।
 - প্রথমবার Android "অজানা অ্যাপ ইনস্টল" অনুমতি চাইতে পারে — সিস্টেমের স্ক্রিনেই দিতে হয় (manifest-এ `REQUEST_INSTALL_PACKAGES` আছে বলে)।
 - **সীমা, সৎভাবে:** অ্যাপ নিজে নিজের বাগ ঠিক করতে পারে না — নতুন ভার্সন আসলে নিজে থেকে জানাবে আর এক চাপে ইনস্টল করতে দেবে; বাগের ফিক্স নতুন বিল্ডেই আসে। আপডেট চেক অফলাইনে চুপচাপ ব্যর্থ হয় — কোনো এরর চাপিয়ে দেওয়া হয় না।
 - **সার্ভার সাইড এখনো বাকি:** version.json + APK হোস্টিং menarul.cc.cd-তে বসাতে হবে। আর পরের রিলিজের versionCode এখনকার 1-এর চেয়ে বড় হতেই হবে (যেমন 2), নাহলে কোনো আপডেট দেখাবে না — versionName যত ছোটই হোক না কেন।
+
+## Firebase কন্ট্রোল — অ্যাডমিন + ইউজার
+
+মালিকের নিজের Firebase Realtime Database (প্রজেক্ট menarultech, `https://menarultech-default-rtdb.firebaseio.com`) দিয়ে অ্যাপ চালু/বন্ধ করা আর আপডেট দেওয়া যায় — ইউজার অ্যাপে কোনো সিক্রেট থাকে না, শুধু public-read। Firebase SDK ব্যবহার করা হয়নি — শুধু REST (HttpURLConnection), AppUpdater-এর মতোই।
+
+### ১. Firebase console-এ Rules বসাও (আগে এটা করো)
+
+console.firebase.google.com → menarultech প্রজেক্ট → বামে Realtime Database → Rules ট্যাব → নিচেরটা হুবহু বসিয়ে Publish চাপো:
+
+```json
+{
+  "rules": {
+    "smartbattery": {
+      "status": {
+        ".read": true,
+        ".write": false
+      },
+      "update": {
+        ".read": true,
+        ".write": false
+      }
+    }
+  }
+}
+```
+
+- শুধু `smartbattery/status` আর `smartbattery/update` — এই দুই নোড সবাই পড়তে পারবে, কেউ লিখতে পারবে না। বাকি সবকিছু ডিফল্টভাবে বন্ধ থাকে (আলাদা করে লিখতে হয় না)।
+- `.write: false` থাকলেও Database secret দিয়ে লেখা যায় — secret দিয়ে করা request rules bypass করে (Firebase-এর নিয়ম), তাই Admin অ্যাপ লিখতে পারে আর অন্য কেউ পারে না।
+- ভুলেও root-এ `.read: true` বসাবে না — তাহলে পুরো ডাটাবেজ সবার জন্য খুলে যাবে।
+
+### ২. Admin অ্যাপে (SBA Admin) secret বসাও
+
+- SBA Admin অ্যাপ খোলো — প্রথমবার Database secret লেখার ঘর আসবে।
+- Secret কোথায় পাবে: Firebase console → menarultech → Project settings (গিয়ার আইকন) → Service accounts → Database secrets। ওখানকার secret কপি করে ঘরে বসিয়ে "সেভ করো" চাপো।
+- Secret শুধু এই ফোনের DataStore-এ থাকে — কোথাও পাঠানো হয় না, কোডে/রিপোতে লেখা হয় না। বদলাতে চাইলে অ্যাপে "বদলাও" চাপো।
+- **সিক্রেট কাউকে পাঠাবে না।** ফাঁস হলে console-এর Database secrets থেকে সেটা revoke করে নতুন secret বানিয়ে Admin অ্যাপে আবার বসাতে হবে।
+
+### ৩. অ্যাপ বন্ধ করো / আবার চালু করো
+
+১. SBA Admin খোলো (সিক্রেট দেওয়া থাকলে সরাসরি মূল স্ক্রিন আসে)।
+২. "অ্যাপ চালু / বন্ধ" সুইচটা বন্ধ করো।
+৩. বন্ধ থাকলে ইউজারকে কী দেখাবে, সেটা "বন্ধ থাকলে দেখানো মেসেজ" ঘরে লেখো (যেমন "অ্যাপটি আপডেট হচ্ছে — একটু পরে আবার দেখো")।
+৪. "স্ট্যাটাস সেভ করো" চাপো — "অ্যাপ বন্ধ করা হয়েছে ✅" দেখালে হয়েছে।
+৫. আবার চালু করতে চাইলে সুইচটা চালু করে আবার সেভ করো।
+
+ইউজার অ্যাপ খুললে বা foreground-এ ফিরলেই status পড়ে — বন্ধ থাকলে পুরো স্ক্রিনে বাংলায় "অ্যাপটি বন্ধ আছে" + তোমার মেসেজ দেখাবে, মনিটরিং/অ্যালার্ম চলবে না। চার্জার লাগানো/খোলার ইভেন্ট আর ১৫ মিনিটের ব্যাকআপ চেকও বন্ধ থাকার সময় কিছু করবে না। আবার চালু করলে স্বাভাবিকভাবে চলবে।
+
+### ৪. আপডেট দাও
+
+১. SBA Admin খোলো → "আপডেট দাও" কার্ডে লেখো: versionCode (সংখ্যা — আগেরটার চেয়ে বড় হতেই হবে, যেমন 3), versionName, APK লিংক, নোট।
+২. "আপডেট সেভ করো" চাপো — "আপডেট সেভ হয়েছে ✅" দেখালে হয়েছে।
+৩. ইউজার অ্যাপ খুললেই Firebase থেকে আপডেট দেখবে আর এক চাপে ইনস্টল করতে পারবে। (Firebase না পেলে আগের menarul.cc.cd চেকটাই কাজ করবে।)
+৪. "বর্তমান মান পড়ো" চাপলে Firebase-এ এখন যা আছে, তা-ই ঘরগুলোতে ভরে যাবে — ভুল করে কিছু বদলে ফেললে এটা চাপলেই ঠিক মান ফিরে আসে।
+
+### সীমা, সৎভাবে
+
+- Kill switch শুধু তখনই কাজ করে যখন ফোন অনলাইনে থাকে — অফলাইনে থাকলে আগের অবস্থাই থাকে (fail-open: নেট না থাকলে অ্যাপ নিজে থেকে বন্ধ হয় না)।
+- Admin অ্যাপে ইউজার অ্যাপের কোনো অ্যালার্ম/মনিটরিং কোড নেই — এটা শুধু Firebase লেখার ছোট অ্যাপ।
+- Admin অ্যাপের ভার্সন আলাদা: versionCode 1, versionName 1.0। ইউজার অ্যাপের ভার্সন এতে বদলায় না।
 
 ## অনুমতি অনবোর্ডিং
 
@@ -126,7 +185,7 @@ Settings → Alarm → "বাংলায় ভয়েসে বলো" চ�
 | Gradle wrapper | 8.9 |
 | compileSdk / targetSdk | 35 |
 | minSdk | 26 |
-| versionCode / versionName | 2 / 0000000001 |
+| versionCode / versionName | 3 / 0000000001 |
 | DataStore Preferences | 1.3.0 |
 | WorkManager | 2.12.0 |
 
@@ -185,6 +244,7 @@ SmartBatteryAlertPro/
         │   ├── VoiceAnnouncer.kt            # বাংলায় ভয়েসে বলা (TextToSpeech, ALARM stream)
         │   ├── ChargeSessionTracker.kt      # চার্জিং সেশন শুরু/শেষ ধরা (ইতিহাসের জন্য)
         │   ├── AppUpdater.kt                # menarul.cc.cd version.json চেক + APK ডাউনলোড + ইনস্টল
+        │   ├── FirebaseControl.kt           # Firebase REST: kill switch (status) + আপডেট (update) পড়া, secret ছাড়া
         │   ├── BatteryWidgetProvider.kt     # হোম স্ক্রিন উইজেট (RemoteViews, পোল করে না)
         │   ├── NotificationHelper.kt        # channel + notification + alarm notification (full-screen intent)
         │   ├── AlarmManagerHelper.kt        # STREAM_ALARM playback, ভলিউম বদলায় না + 100% repeat schedule
@@ -193,12 +253,23 @@ SmartBatteryAlertPro/
         │   ├── BatteryViewModel.kt          # dynamic ACTION_BATTERY_CHANGED receiver
         │   ├── ui/theme/ (Color, Theme, Type)
         │   ├── ui/components/ (BatteryRing, Skeleton)
-        │   ├── ui/screens/ (Dashboard, Settings, Setup, Guide, History)
+        │   ├── ui/screens/ (Dashboard, Settings, Setup, Guide, History, Disabled)
         │   └── workers/BatteryBackupWorker.kt   # 15 মিনিটের ঐচ্ছিক ব্যাকআপ চেক
         └── res/
             ├── values/ (strings, colors, themes)
             ├── layout/widget_battery.xml    # উইজেট লেআউট
             └── xml/ (battery_widget_info, file_paths)   # উইজেট info + FileProvider paths
+└── admin/    # SBA Admin অ্যাপ (আলাদা APK: অ্যাপ বন্ধ করা + আপডেট দেওয়া)
+    ├── build.gradle.kts, proguard-rules.pro
+    └── src/main/
+        ├── AndroidManifest.xml
+        ├── java/com/smartbattery/admin/
+        │   ├── MainActivity.kt          # সিক্রেট ঘর + স্ট্যাটাস কার্ড + আপডেট কার্ড (বাংলা UI)
+        │   ├── AdminFirebase.kt         # Firebase REST GET/PUT (?auth=secret দিয়ে)
+        │   ├── AdminStore.kt            # secret শুধু এই ফোনের DataStore-এ
+        │   ├── AdminViewModel.kt
+        │   └── ui/theme/ (Color, Theme)
+        └── res/values/ (strings, colors, themes)
 ```
 
 দুটো টেকনিক্যাল কথা, ভুল বোঝা এড়াতে:
@@ -208,4 +279,4 @@ SmartBatteryAlertPro/
 
 ## প্রাইভেসি
 
-কোনো ট্র্যাকিং নেই, অ্যানালিটিক্স নেই, বিজ্ঞাপন নেই, অ্যাকাউন্ট নেই। সব সেটিংস আর ইতিহাস ফোনেই থাকে। INTERNET permission শুধু অ্যাপ-আপডেটারের জন্য — অ্যাপ খুললে বা "আপডেট চেক করো" চাপলে menarul.cc.cd থেকে একটা ছোট version.json পড়ে, আর কিছু পাঠায় না।
+কোনো ট্র্যাকিং নেই, অ্যানালিটিক্স নেই, বিজ্ঞাপন নেই, অ্যাকাউন্ট নেই। সব সেটিংস আর ইতিহাস ফোনেই থাকে। INTERNET permission শুধু অ্যাপ-আপডেটারের জন্য — অ্যাপ খুললে বা "আপডেট চেক করো" চাপলে menarul.cc.cd থেকে একটা ছোট version.json পড়ে, আর কিছু পাঠায় না। Firebase কন্ট্রোলেও শুধু পড়া হয় (public-read `smartbattery/status` আর `smartbattery/update`) — ইউজার অ্যাপে কোনো secret থাকে না, কিছু পাঠানো হয় না। Admin অ্যাপের secret শুধু অ্যাডমিনের ফোনের DataStore-এ থাকে, Firebase-এ `?auth=` হিসেবেই শুধু যায়।

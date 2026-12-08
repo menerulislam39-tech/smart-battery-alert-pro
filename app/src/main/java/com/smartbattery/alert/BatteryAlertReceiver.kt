@@ -27,6 +27,20 @@ class BatteryAlertReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.Default).launch {
             try {
                 val repository = SettingsRepository(context.applicationContext)
+                // Admin kill switch: refresh from Firebase on every system
+                // event (one tiny GET, only on charger/boot events), then
+                // honour the cached value. While off, do nothing at all.
+                // If the fetch fails, the cached value decides (fail-open
+                // unless the admin already turned it off once).
+                val status = FirebaseControl.fetchStatus()
+                if (status != null) {
+                    repository.setRemoteStatus(!status.enabled, status.message)
+                }
+                if (status?.enabled == false ||
+                    (status == null && repository.remoteDisabled.first())
+                ) {
+                    return@launch
+                }
                 val settings = repository.settings.first()
                 when (intent.action) {
                     Intent.ACTION_POWER_DISCONNECTED -> {

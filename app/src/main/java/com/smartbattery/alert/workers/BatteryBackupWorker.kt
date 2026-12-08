@@ -22,8 +22,11 @@ class BatteryBackupWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        val repository = SettingsRepository(applicationContext)
+        // Admin kill switch (cached): while off, the backup check does nothing.
+        if (repository.remoteDisabled.first()) return Result.success()
         val info = BatteryManagerHelper.readCurrent(applicationContext) ?: return Result.success()
-        val settings = SettingsRepository(applicationContext).settings.first()
+        val settings = repository.settings.first()
         BatteryAlertEngine.onBatteryChanged(applicationContext, settings, info)
         // Same run also catches a WiFi change that happened while the
         // app process was dead: the NetworkCallback is gone then, so

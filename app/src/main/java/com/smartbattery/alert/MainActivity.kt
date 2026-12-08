@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.smartbattery.alert.ui.screens.DashboardScreen
+import com.smartbattery.alert.ui.screens.DisabledScreen
 import com.smartbattery.alert.ui.screens.GuideScreen
 import com.smartbattery.alert.ui.screens.HistoryScreen
 import com.smartbattery.alert.ui.screens.SettingsScreen
@@ -70,7 +71,16 @@ class MainActivity : ComponentActivity() {
                     val updateAvailable by viewModel.updateAvailable.collectAsState()
                     val updateCheckStatus by viewModel.updateCheckStatus.collectAsState()
                     val updateDownloadState by viewModel.updateDownloadState.collectAsState()
-                    when (screen) {
+                    val remoteStatus by viewModel.remoteStatus.collectAsState()
+                    // Admin kill switch: while off, the whole app is
+                    // replaced by the "অ্যাপটি বন্ধ আছে" screen.
+                    val remoteDisabled = remoteStatus?.enabled == false
+                    if (remoteDisabled) {
+                        DisabledScreen(
+                            message = remoteStatus?.message.orEmpty(),
+                            onRecheck = { viewModel.refreshNow() }
+                        )
+                    } else when (screen) {
                         null -> Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
