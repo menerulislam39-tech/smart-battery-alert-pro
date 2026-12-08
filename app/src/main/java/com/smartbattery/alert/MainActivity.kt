@@ -21,6 +21,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import com.smartbattery.alert.ui.screens.DashboardScreen
 import com.smartbattery.alert.ui.screens.DisabledScreen
 import com.smartbattery.alert.ui.screens.GuideScreen
@@ -44,6 +49,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestNotificationPermissionIfNeeded()
+        // Live Firebase stream (SSE): while this screen is open, an
+        // admin change to the kill switch or the update arrives at
+        // once — no reopening, no polling. repeatOnLifecycle cancels
+        // the stream the moment the app goes to the background and
+        // restarts it when it comes back. No service, no WorkManager,
+        // nothing runs while the app is not on screen.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                viewModel.startLiveStream()
+                try {
+                    awaitCancellation()
+                } finally {
+                    viewModel.stopLiveStream()
+                }
+            }
+        }
         setContent {
             SmartBatteryAlertProTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {

@@ -7,10 +7,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -84,6 +87,58 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     private val _remoteStatus = MutableStateFlow<RemoteStatus?>(null)
     val remoteStatus: StateFlow<RemoteStatus?> = _remoteStatus
 
+    /** Update version the user dismissed — the live stream must not
+        pop the same banner up again after every reconnect. */
+    private var dismissedUpdateCode: Long? = null
+
+    /** Live Firebase stream job: only while the main screen is open. */
+    @Volatile
+    private var streamJob: Job? = null
+
+    /** Starts the Firebase live stream (SSE): an admin change to the
+        kill switch or the update arrives at once, no reopening, no
+        polling. Safe to call twice — the old stream is cancelled
+        first. Stopped by [stopLiveStream] when the screen closes. */
+    fun startLiveStream() {
+        stopLiveStream()
+        streamJob = viewModelScope.launch(Dispatchers.IO) {
+            FirebaseControl.streamControl(
+                onStatus = { status ->
+                    _remoteStatus.value = status
+                    viewModelScope.launch {
+                        repository.setRemoteStatus(!status.enabled, status.message)
+                        if (!status.enabled) {
+                            AlarmManagerHelper.stopAlarm()
+                            AlarmManagerHelper.stopAlarmService(getApplication())
+                            AlarmManagerHelper.cancelFullReminder(getApplication())
+                        }
+                    }
+                },
+                onUpdate = { remote -> applyRemoteUpdate(remote) },
+                isActive = { streamJob?.isActive == true }
+            )
+        }
+    }
+
+    /** Stops the live stream (screen closed / app backgrounded). */
+    fun stopLiveStream() {
+        streamJob?.cancel()
+        streamJob = null
+    }
+
+    /** Shows the update banner for a live-streamed update, unless the
+        user already dismissed this version. Also caches it, so the
+        banner can still show after a restart without internet. */
+    private fun applyRemoteUpdate(remote: UpdateInfo) {
+        val installed = AppUpdater.installedVersionCode(getApplication())
+        if (remote.versionCode > installed &&
+            remote.versionCode != dismissedUpdateCode
+        ) {
+            _updateAvailable.value = remote
+        }
+        viewModelScope.launch { repository.setRemoteUpdate(remote) }
+    }
+
     /** Reads the admin kill switch from Firebase. Fail-open: on any
         error the previous state stays, so an offline phone never kills
         the app. While off, a ringing alarm is stopped right away. */
@@ -145,6 +200,7 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        streamJob?.cancel()
         runCatching {
             getApplication<Application>().applicationContext.unregisterReceiver(batteryReceiver)
         }
@@ -313,13 +369,24 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                     _updateCheckStatus.value = "তুমি লেটেস্ট ভার্সনে আছো"
                 }
                 UpdateCheckResult.CheckFailed -> {
-                    _updateCheckStatus.value = "চেক করা যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করো"
+                    // Offline: fall back to the last update the live
+                    // stream or the backup worker cached (at most
+                    // 15 minutes old), so the banner still shows.
+                    val cached = repository.remoteUpdate.first()
+                    val installed = AppUpdater.installedVersionCode(getApplication())
+                    if (cached != null && cached.versionCode > installed) {
+                        _updateAvailable.value = cached
+                        _updateCheckStatus.value = "নতুন ভার্সন পাওয়া গেছে: ${cached.versionName}"
+                    } else {
+                        _updateCheckStatus.value = "চেক করা যায়নি — ইন্টারনেট দেখে আবার চেষ্টা করো"
+                    }
                 }
             }
         }
     }
 
     fun dismissUpdate() {
+        dismissedUpdateCode = _updateAvailable.value?.versionCode
         _updateAvailable.value = null
     }
 

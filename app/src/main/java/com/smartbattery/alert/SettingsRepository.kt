@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -156,6 +157,14 @@ class SettingsRepository(private val context: Context) {
             when the app process was never opened). */
         val REMOTE_DISABLED = booleanPreferencesKey("remote_disabled")
         val REMOTE_MESSAGE = stringPreferencesKey("remote_message")
+        /** Last update info fetched from Firebase (cached so the
+            update banner can show after a restart even without
+            internet — refreshed by the live stream and the backup
+            worker, at most 15 minutes old). */
+        val REMOTE_UPDATE_CODE = longPreferencesKey("remote_update_code")
+        val REMOTE_UPDATE_NAME = stringPreferencesKey("remote_update_name")
+        val REMOTE_UPDATE_URL = stringPreferencesKey("remote_update_url")
+        val REMOTE_UPDATE_NOTES = stringPreferencesKey("remote_update_notes")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -289,6 +298,27 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.REMOTE_DISABLED] = disabled
             it[Keys.REMOTE_MESSAGE] = message
+        }
+    }
+
+    /** Last update info fetched from Firebase, or null if never fetched. */
+    val remoteUpdate: Flow<UpdateInfo?> = context.dataStore.data.map { prefs ->
+        val code = prefs[Keys.REMOTE_UPDATE_CODE] ?: return@map null
+        val url = prefs[Keys.REMOTE_UPDATE_URL] ?: return@map null
+        UpdateInfo(
+            versionCode = code,
+            versionName = prefs[Keys.REMOTE_UPDATE_NAME].orEmpty(),
+            apkUrl = url,
+            notes = prefs[Keys.REMOTE_UPDATE_NOTES].orEmpty()
+        )
+    }
+
+    suspend fun setRemoteUpdate(info: UpdateInfo) {
+        context.dataStore.edit {
+            it[Keys.REMOTE_UPDATE_CODE] = info.versionCode
+            it[Keys.REMOTE_UPDATE_NAME] = info.versionName
+            it[Keys.REMOTE_UPDATE_URL] = info.apkUrl
+            it[Keys.REMOTE_UPDATE_NOTES] = info.notes
         }
     }
 

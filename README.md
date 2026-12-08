@@ -140,11 +140,15 @@ console.firebase.google.com → menarultech প্রজেক্ট → বা�
 
 ইউজার অ্যাপ খুললে বা foreground-এ ফিরলেই status পড়ে — বন্ধ থাকলে পুরো স্ক্রিনে বাংলায় "অ্যাপটি বন্ধ আছে" + তোমার মেসেজ দেখাবে, মনিটরিং/অ্যালার্ম চলবে না। চার্জার লাগানো/খোলার ইভেন্ট আর ১৫ মিনিটের ব্যাকআপ চেকও বন্ধ থাকার সময় কিছু করবে না। আবার চালু করলে স্বাভাবিকভাবে চলবে।
 
+**লাইভ আপডেট (খোলা থাকলে সাথে সাথে):** ইউজার আর Admin — দুই অ্যাপেই Firebase-এর লাইভ স্ট্রিম (REST Server-Sent Events, SDK ছাড়া) চলে, শুধু স্ক্রিন খোলা থাকলে। Admin-এ কিছু বদলালেই ইউজার অ্যাপে সাথে সাথে দেখা যাবে — আবার খুলতে হয় না, ৩০ সেকেন্ডের পোলিংও নেই। নেট ছিঁড়ে গেলে ২, ৫, ১০, তারপর ৩০ সেকেন্ড বিরতি দিয়ে আবার জোড়া লাগে (শুধু স্ক্রিন খোলা থাকলে)। অ্যাপ বন্ধ/ব্যাকগ্রাউন্ডে গেলেই স্ট্রিম বন্ধ — ব্যাকগ্রাউন্ডে কিছু চলে না। Admin-এ তুমি টাইপ করছো এমন ঘর স্ট্রিম কখনো বদলায় না — শুধু তুমি যা লিখেছো তা-ই থাকে।
+
+**বন্ধ থাকলেও আপডেট (সর্বোচ্চ ১৫ মিনিট):** ১৫ মিনিটের WorkManager ব্যাকআপ চেক প্রতিবার চলার সময় Firebase-এর status + update আবার পড়ে ফোনে ক্যাশ করে। তাই অ্যাপ বন্ধ থাকলেও নতুন মান সর্বোচ্চ ১৫ মিনিটের মধ্যে পৌঁছে যায় — আর kill switch বন্ধ হলে বাজতে থাকা অ্যালার্মও তখন থামে। নেট না থাকলে আগের ক্যাশ করা মানই থাকে।
+
 ### ৪. আপডেট দাও
 
 ১. SBA Admin খোলো → "আপডেট দাও" কার্ডে লেখো: versionCode (সংখ্যা — আগেরটার চেয়ে বড় হতেই হবে, যেমন 3), versionName, APK লিংক, নোট।
 ২. "আপডেট সেভ করো" চাপো — "আপডেট সেভ হয়েছে ✅" দেখালে হয়েছে।
-৩. ইউজার অ্যাপ খুললেই Firebase থেকে আপডেট দেখবে আর এক চাপে ইনস্টল করতে পারবে। (Firebase না পেলে আগের menarul.cc.cd চেকটাই কাজ করবে।)
+৩. ইউজার অ্যাপ খুললেই Firebase থেকে আপডেট দেখবে আর এক চাপে ইনস্টল করতে পারবে। অ্যাপ খোলা থাকলে লাইভ স্ট্রিমে সাথে সাথে দেখাবে — আবার খুলতে হয় না। অ্যাপ বন্ধ থাকলে ব্যাকআপ চেক সর্বোচ্চ ১৫ মিনিটের মধ্যে মান পৌঁছে দেয়। (Firebase না পেলে আগের menarul.cc.cd চেকটাই কাজ করবে।)
 ৪. "বর্তমান মান পড়ো" চাপলে Firebase-এ এখন যা আছে, তা-ই ঘরগুলোতে ভরে যাবে — ভুল করে কিছু বদলে ফেললে এটা চাপলেই ঠিক মান ফিরে আসে।
 
 ### সীমা, সৎভাবে
@@ -185,7 +189,7 @@ console.firebase.google.com → menarultech প্রজেক্ট → বা�
 | Gradle wrapper | 8.9 |
 | compileSdk / targetSdk | 35 |
 | minSdk | 26 |
-| versionCode / versionName | 3 / 0000000001 |
+| versionCode / versionName | 4 / 0000000001 |
 | DataStore Preferences | 1.3.0 |
 | WorkManager | 2.12.0 |
 
@@ -244,7 +248,7 @@ SmartBatteryAlertPro/
         │   ├── VoiceAnnouncer.kt            # বাংলায় ভয়েসে বলা (TextToSpeech, ALARM stream)
         │   ├── ChargeSessionTracker.kt      # চার্জিং সেশন শুরু/শেষ ধরা (ইতিহাসের জন্য)
         │   ├── AppUpdater.kt                # menarul.cc.cd version.json চেক + APK ডাউনলোড + ইনস্টল
-        │   ├── FirebaseControl.kt           # Firebase REST: kill switch (status) + আপডেট (update) পড়া, secret ছাড়া
+        │   ├── FirebaseControl.kt           # Firebase REST: kill switch + আপডেট পড়া (secret ছাড়া) আর লাইভ SSE স্ট্রিম
         │   ├── BatteryWidgetProvider.kt     # হোম স্ক্রিন উইজেট (RemoteViews, পোল করে না)
         │   ├── NotificationHelper.kt        # channel + notification + alarm notification (full-screen intent)
         │   ├── AlarmManagerHelper.kt        # STREAM_ALARM playback, ভলিউম বদলায় না + 100% repeat schedule
@@ -254,7 +258,7 @@ SmartBatteryAlertPro/
         │   ├── ui/theme/ (Color, Theme, Type)
         │   ├── ui/components/ (BatteryRing, Skeleton)
         │   ├── ui/screens/ (Dashboard, Settings, Setup, Guide, History, Disabled)
-        │   └── workers/BatteryBackupWorker.kt   # 15 মিনিটের ঐচ্ছিক ব্যাকআপ চেক
+        │   └── workers/BatteryBackupWorker.kt   # 15 মিনিটের ঐচ্ছিক ব্যাকআপ চেক + Firebase মান ক্যাশে রিফ্রেশ
         └── res/
             ├── values/ (strings, colors, themes)
             ├── layout/widget_battery.xml    # উইজেট লেআউট
@@ -265,7 +269,7 @@ SmartBatteryAlertPro/
         ├── AndroidManifest.xml
         ├── java/com/smartbattery/admin/
         │   ├── MainActivity.kt          # সিক্রেট ঘর + স্ট্যাটাস কার্ড + আপডেট কার্ড (বাংলা UI)
-        │   ├── AdminFirebase.kt         # Firebase REST GET/PUT (?auth=secret দিয়ে)
+        │   ├── AdminFirebase.kt         # Firebase REST GET/PUT (?auth=secret দিয়ে) আর লাইভ SSE স্ট্রিম
         │   ├── AdminStore.kt            # secret শুধু এই ফোনের DataStore-এ
         │   ├── AdminViewModel.kt
         │   └── ui/theme/ (Color, Theme)

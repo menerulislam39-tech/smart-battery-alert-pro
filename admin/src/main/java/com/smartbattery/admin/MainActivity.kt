@@ -33,6 +33,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import com.smartbattery.admin.ui.theme.SbaAdminTheme
 
 class MainActivity : ComponentActivity() {
@@ -41,6 +46,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Live Firebase stream (SSE): while this screen is open,
+        // values changed elsewhere arrive at once — no reopening, no
+        // polling. The secret is collected here so the stream
+        // (re)starts with the current secret and stops when the
+        // secret is cleared. repeatOnLifecycle cancels the stream the
+        // moment the app goes to the background and restarts it when
+        // it comes back. No service, no WorkManager, nothing runs
+        // while the app is not on screen.
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    viewModel.secret.collect { secret ->
+                        viewModel.startLiveStream(secret)
+                    }
+                } finally {
+                    viewModel.stopLiveStream()
+                }
+            }
+        }
         setContent {
             SbaAdminTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {

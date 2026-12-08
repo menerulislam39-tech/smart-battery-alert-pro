@@ -3,9 +3,12 @@ package com.smartbattery.admin
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -49,6 +52,71 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     /** Last action result, in Bengali. */
     private val _result = MutableStateFlow<String?>(null)
     val result: StateFlow<String?> = _result
+
+    /** Last values Firebase had (streamed or saved): the live stream
+        only overwrites a field that still holds this value, so an
+        edit the admin is typing right now is never clobbered. */
+    @Volatile
+    private var lastRemoteStatus: AdminRemoteStatus? = null
+    @Volatile
+    private var lastRemoteUpdate: AdminUpdateInfo? = null
+
+    /** Live Firebase stream job: only while the Admin screen is open. */
+    @Volatile
+    private var streamJob: Job? = null
+
+    /** Starts the live stream (SSE) with the given secret: values
+        changed elsewhere arrive at once, no reopening, no polling.
+        Safe to call twice — the old stream is cancelled first. Null
+        secret = stop. Stopped by [stopLiveStream] when the screen
+        closes or the secret is cleared. */
+    fun startLiveStream(secretKey: String? = secret.value) {
+        stopLiveStream()
+        val key = secretKey ?: return
+        streamJob = viewModelScope.launch(Dispatchers.IO) {
+            AdminFirebase.streamControl(
+                secret = key,
+                onStatus = { status ->
+                    val last = lastRemoteStatus
+                    if (last == null ||
+                        (_statusEnabled.value == last.enabled &&
+                            _statusMessage.value == last.message)
+                    ) {
+                        _statusEnabled.value = status.enabled
+                        _statusMessage.value = status.message
+                    }
+                    lastRemoteStatus = status
+                },
+                onUpdate = { update ->
+                    val last = lastRemoteUpdate
+                    if (last == null ||
+                        (_updVersionCode.value == last.versionCode.toString() &&
+                            _updVersionName.value == last.versionName &&
+                            _updApkUrl.value == last.apkUrl &&
+                            _updNotes.value == last.notes)
+                    ) {
+                        _updVersionCode.value = update.versionCode.toString()
+                        _updVersionName.value = update.versionName
+                        _updApkUrl.value = update.apkUrl
+                        _updNotes.value = update.notes
+                    }
+                    lastRemoteUpdate = update
+                },
+                isActive = { streamJob?.isActive == true }
+            )
+        }
+    }
+
+    /** Stops the live stream (screen closed / app backgrounded). */
+    fun stopLiveStream() {
+        streamJob?.cancel()
+        streamJob = null
+    }
+
+    override fun onCleared() {
+        streamJob?.cancel()
+        super.onCleared()
+    }
 
     init {
         viewModelScope.launch {
@@ -121,12 +189,14 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             if (status != null) {
                 _statusEnabled.value = status.enabled
                 _statusMessage.value = status.message
+                lastRemoteStatus = status
             }
             if (update != null) {
                 _updVersionCode.value = update.versionCode.toString()
                 _updVersionName.value = update.versionName
                 _updApkUrl.value = update.apkUrl
                 _updNotes.value = update.notes
+                lastRemoteUpdate = update
             }
             _result.value = when {
                 status == null && update == null -> "পড়া যায়নি — সিক্রেট আর ইন্টারনেট দেখো"
@@ -146,6 +216,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 key,
                 AdminRemoteStatus(_statusEnabled.value, _statusMessage.value)
             )
+            if (ok) {
+                lastRemoteStatus = AdminRemoteStatus(_statusEnabled.value, _statusMessage.value)
+            }
             _result.value = if (ok) {
                 if (_statusEnabled.value) "অ্যাপ চালু করা হয়েছে ✅" else "অ্যাপ বন্ধ করা হয়েছে ✅"
             } else {
@@ -178,6 +251,14 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     notes = _updNotes.value.trim()
                 )
             )
+            if (ok) {
+                lastRemoteUpdate = AdminUpdateInfo(
+                    versionCode = code,
+                    versionName = _updVersionName.value.trim(),
+                    apkUrl = _updApkUrl.value.trim(),
+                    notes = _updNotes.value.trim()
+                )
+            }
             _result.value = if (ok) {
                 "আপডেট সেভ হয়েছে ✅ — ইউজার অ্যাপ খুললেই জানবে"
             } else {
