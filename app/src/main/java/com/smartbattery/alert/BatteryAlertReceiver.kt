@@ -13,7 +13,13 @@ import kotlinx.coroutines.launch
  * It never polls: it only reacts to system events, then hands the work
  * to [BatteryAlertEngine]. ACTION_BATTERY_CHANGED is handled separately
  * by BatteryViewModel (dynamic registration — the system does not deliver
- * it to manifest receivers).
+ * it to manifest receivers) and by MonitorService (code 10, always on).
+ *
+ * This receiver is also the monitor service's restart net (code 10):
+ * every system event that reaches it re-checks whether the service is
+ * running and starts it again if it died (swipe-away, system kill) —
+ * cheap no-op when it is already running, and never starts it when the
+ * app is stopped or in BACKGROUND OFF mode (the gates above run first).
  *
  * Battery-drain fix (Part C, issue 8): before this fix the receiver did
  * a Firebase network GET on EVERY event — including the 5-minute 100%
@@ -85,6 +91,13 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                     // (fail-open unless the admin already turned it off
                     // once — handled by the cached check above).
                 }
+                // Always-on monitor (code 10): any system event that
+                // reaches this receiver is a chance to restart the
+                // monitor service if it died (swipe-away, system kill).
+                // Cheap no-op when it is already running; never starts
+                // it when the app is stopped or in BACKGROUND OFF mode
+                // (ensureRunning re-checks the settings itself).
+                MonitorService.ensureRunning(context.applicationContext)
                 when (intent.action) {
                     ACTION_SNOOZE_REQUEST -> {
                         // User tapped "৫ মিনিট পরে আবার" on the

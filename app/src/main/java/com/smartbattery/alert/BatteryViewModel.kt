@@ -293,6 +293,11 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                     application.applicationContext,
                     current
                 )
+                // Always-on monitor (code 10): follows the same
+                // settings — starts in Smart Event Mode, stops in
+                // BACKGROUND OFF or when fully stopped. The collector
+                // fires on every settings change, so no polling.
+                MonitorService.sync(application.applicationContext, current)
                 // WiFi connection alerts need the NetworkCallback alive:
                 // register it in Smart Event Mode, unregister it in
                 // Background OFF mode (which promises no automatic checks).
@@ -311,7 +316,13 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         runCatching {
             getApplication<Application>().applicationContext.unregisterReceiver(batteryReceiver)
         }
-        ConnectionMonitor.unregister(getApplication<Application>().applicationContext)
+        // The monitor service owns the WiFi callback once it is running
+        // (code 10) — unregistering here would steal it from the
+        // service while the dashboard is gone but monitoring must go
+        // on. Only unregister when the service is not running.
+        if (!MonitorService.isRunning) {
+            ConnectionMonitor.unregister(getApplication<Application>().applicationContext)
+        }
         super.onCleared()
     }
 
@@ -417,6 +428,9 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 // the old mode until DataStore re-emits.
                 BatteryAlertEngine.scheduleBackupWork(context, settings.value.copy(mode = mode))
             }
+            // Same reason: the collector will also fire, but the
+            // monitor must follow the new mode at once.
+            MonitorService.sync(context, settings.value.copy(mode = mode))
         }
     }
 
@@ -459,12 +473,16 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 AlarmManagerHelper.cancelFullReminder(context)
                 WorkManager.getInstance(context).cancelAllWork()
                 ConnectionMonitor.unregister(context)
+                // Always-on monitor stops too (code 10): a fully
+                // stopped app must not keep watching the battery.
+                MonitorService.sync(context, settings.value.copy(appFullyStopped = true))
             } else {
                 val current = settings.value.copy(appFullyStopped = false)
                 if (current.mode == OperatingMode.SMART_EVENT) {
                     BatteryAlertEngine.scheduleBackupWork(context, current)
                     ConnectionMonitor.register(context)
                 }
+                MonitorService.sync(context, current)
                 startLiveStream()
             }
         }
@@ -636,6 +654,11 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
             stopLiveStream()
             repository.resetToDefaults()
             BatteryAlertEngine.cancelBackupWork(getApplication())
+            // Reset clears the fully-stopped flag and restores Smart
+            // Event Mode, so the monitor must come back too (code 10) —
+            // the settings collector will also fire, this is the
+            // immediate one, same pattern as the backup work above.
+            MonitorService.sync(getApplication(), repository.settings.first())
             // Reset also clears the fully-stopped flag, so the live
             // stream must come back too — otherwise kill-switch and
             // update changes stop arriving until the next foreground.

@@ -15,5 +15,6 @@
     <string name="not_charging">Not charging</string>
     <string name="notification_channel_battery">Battery Alerts</string>
     <string name="notification_channel_alarm">Battery Alarm</string>
+    <string name="notification_channel_monitor">Monitor</string>
     <string name="alarm_playing">Battery alarm is ringing</string>
 </resources>

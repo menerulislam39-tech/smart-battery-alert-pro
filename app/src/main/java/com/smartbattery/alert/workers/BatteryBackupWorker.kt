@@ -8,6 +8,7 @@ import com.smartbattery.alert.BatteryAlertEngine
 import com.smartbattery.alert.BatteryManagerHelper
 import com.smartbattery.alert.ConnectionAlertEngine
 import com.smartbattery.alert.FirebaseControl
+import com.smartbattery.alert.MonitorService
 import com.smartbattery.alert.OperatingMode
 import com.smartbattery.alert.SettingsRepository
 import kotlinx.coroutines.flow.first
@@ -60,6 +61,13 @@ class BatteryBackupWorker(
             }
         }
         FirebaseControl.fetchRemoteUpdate()?.let { repository.setRemoteUpdate(it) }
+        // Always-on monitor (code 10): this worker runs every 15 minutes
+        // even with the app dead — if the service died and no system
+        // event restarted it yet, this is the restart that catches it.
+        // No-op when it is already running; never starts it in
+        // BACKGROUND OFF / fully-stopped (the gates above already
+        // returned in those cases).
+        MonitorService.ensureRunning(applicationContext)
         val info = BatteryManagerHelper.readCurrent(applicationContext) ?: return Result.success()
         BatteryAlertEngine.onBatteryChanged(applicationContext, settings, info)
         // Same run also catches a WiFi change that happened while the

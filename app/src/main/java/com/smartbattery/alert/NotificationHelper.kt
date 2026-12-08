@@ -13,8 +13,11 @@ import androidx.core.app.NotificationManagerCompat
 object NotificationHelper {
     const val CHANNEL_BATTERY = "battery_alerts"
     const val CHANNEL_ALARM = "battery_alarm"
+    /** Always-on monitor service (code 10): low importance, no sound. */
+    const val CHANNEL_MONITOR = "monitor"
     const val NOTIFICATION_ID_BATTERY = 1001
     const val NOTIFICATION_ID_ALARM = 1002
+    const val NOTIFICATION_ID_MONITOR = 1003
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -51,6 +54,18 @@ object NotificationHelper {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
         )
+        // Monitor channel (code 10): the always-on service's ongoing
+        // notification. LOW importance — no sound, no vibration, no
+        // heads-up — it only sits in the shade to show the service is
+        // alive. Do NOT hide this channel: a foreground service
+        // without a visible notification can be stopped by the system.
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_MONITOR,
+                context.getString(R.string.notification_channel_monitor),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply { description = "Always-on battery and WiFi monitoring" }
+        )
     }
 
     fun hasPermission(context: Context): Boolean =
@@ -59,6 +74,26 @@ object NotificationHelper {
         } else {
             true
         }
+
+    /**
+     * Ongoing notification for the always-on monitor service (code 10).
+     * Static text on purpose — updating it on every battery reading
+     * would churn the shade for nothing. Tap opens the dashboard.
+     * LOW priority + ongoing: it sits quietly in the shade and cannot
+     * be swiped away while the service runs.
+     */
+    fun monitorNotification(context: Context): android.app.Notification {
+        createChannels(context)
+        return NotificationCompat.Builder(context, CHANNEL_MONITOR)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+            .setContentTitle("Smart Battery Alert Pro চালু আছে")
+            .setContentText("ব্যাটারি + WiFi নজরদারি চলছে")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(openAppIntent(context))
+            .setOngoing(true)
+            .build()
+    }
 
     private fun openAppIntent(context: Context): PendingIntent {
         val intent = Intent(context, MainActivity::class.java)

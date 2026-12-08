@@ -12,6 +12,11 @@
     <!-- Short-lived foreground service, ONLY while the alarm is ringing. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Always-on monitor service (code 10): battery + WiFi watching
+         that survives swipe-away. specialUse is the honest type — the
+         service is neither media playback nor data sync. Android 14+
+         requires the subtype property on the service entry below. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Full-screen alarm screen over the lock screen (Android 14+). -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
@@ -72,8 +77,10 @@
 
         <!--
           ACTION_BATTERY_CHANGED is sticky and CANNOT be received from the
-          manifest — it is registered dynamically in BatteryViewModel.
-          Power connect/disconnect CAN be received from the manifest.
+          manifest — it is registered dynamically in BatteryViewModel
+          (while the app is open) and in MonitorService (code 10, always
+          on in Smart Event Mode). Power connect/disconnect CAN be
+          received from the manifest.
         -->
         <receiver
             android:name=".BatteryAlertReceiver"
@@ -90,6 +97,25 @@
             android:name=".AlarmService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!--
+          Always-on monitor (code 10): Smart Event Mode-এ ব্যাটারি %
+          আর WiFi নজরদারি — অ্যাপ কেটে দিলেও বাঁচে। চার্জের সাথে বাঁধা
+          নয়, সবসময় চলে; বন্ধ হয় শুধু BACKGROUND OFF মোডে বা "অ্যাপ
+          সম্পূর্ণ বন্ধ" চালু করলে। চার্জার খুললে বন্ধ হয় না।
+          START_STICKY — সিস্টেম মেরে ফেললে নিজে আবার চালু হয়
+          (HyperOS-এ Autostart + No restrictions থাকলে)।
+          Type specialUse: মনিটরিং অন্য কোনো টাইপে পড়ে না; Android 14+
+          subtype property ছাড়া specialUse চালু হতে দেয় না।
+        -->
+        <service
+            android:name=".MonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="ব্যাটারি ও WiFi নজরদারি — অ্যালার্মের জন্য সবসময় চালু" />
+        </service>
 
         <!-- Home-screen widget: big battery % + charging status. -->
         <receiver
