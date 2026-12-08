@@ -73,12 +73,15 @@ object PermissionChecker {
      */
     fun isMiui(): Boolean {
         if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) return true
-        return runCatching {
+        return try {
             val clazz = Class.forName("android.os.SystemProperties")
-            val get = clazz.getMethod("get", String::class.java)
-            val version = get.invoke(null, "ro.miui.ui.version.name") as? String
-            !version.isNullOrEmpty()
-        }.getOrDefault(false)
+            val getter = clazz.getMethod("get", String::class.java)
+            val raw = getter.invoke(null, "ro.miui.ui.version.name")
+            val version = raw as? String
+            version != null && version.isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /**
