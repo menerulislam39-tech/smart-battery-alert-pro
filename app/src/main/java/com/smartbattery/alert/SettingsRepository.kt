@@ -35,10 +35,11 @@ data class ConnectionAlertSetting(
     val vibration: Boolean
 ) {
     companion object {
+        const val CHARGER_CONNECTED = "charger_connected"
         const val CHARGER_DISCONNECTED = "charger_disconnected"
         const val WIFI_DISCONNECTED = "wifi_disconnected"
         const val WIFI_CONNECTED = "wifi_connected"
-        val ALL_IDS = listOf(CHARGER_DISCONNECTED, WIFI_DISCONNECTED, WIFI_CONNECTED)
+        val ALL_IDS = listOf(CHARGER_CONNECTED, CHARGER_DISCONNECTED, WIFI_DISCONNECTED, WIFI_CONNECTED)
     }
 }
 
@@ -72,11 +73,20 @@ data class AppSettings(
     /** Speak threshold alerts out loud in Bengali (TextToSpeech). */
     val voiceAnnounce: Boolean,
     /** Re-remind every 5 minutes while the charger stays in at 100%. */
-    val repeatFullReminder: Boolean
+    val repeatFullReminder: Boolean,
+    /**
+     * "অ্যাপ সম্পূর্ণ বন্ধ" — local kill switch (Part C, issue 10).
+     * True = the app is fully stopped: no background work, no alarm,
+     * no notification, no battery use. Previous mode is kept, so
+     * turning it back off resumes exactly where the user left off.
+     */
+    val appFullyStopped: Boolean
 ) {
     companion object {
-        val DEFAULT_PERCENTS = listOf(100, 95, 90, 80, 70, 60, 50, 30, 20, 15, 10)
+        val DEFAULT_PERCENTS = listOf(100)
         fun defaultConnectionAlert(id: String) = when (id) {
+            ConnectionAlertSetting.CHARGER_CONNECTED ->
+                ConnectionAlertSetting(id, enabled = true, notification = true, alarm = true, vibration = true)
             ConnectionAlertSetting.CHARGER_DISCONNECTED ->
                 ConnectionAlertSetting(id, enabled = true, notification = true, alarm = true, vibration = true)
             ConnectionAlertSetting.WIFI_DISCONNECTED ->
@@ -95,24 +105,24 @@ data class AppSettings(
             thresholds = DEFAULT_PERCENTS.map {
                 ThresholdSetting(
                     percent = it,
-                    enabled = it == 100 || it == 20 || it == 15 || it == 10,
+                    enabled = true,
                     notification = true,
-                    // 100% always rings; 10% also rings by default so a
-                    // nearly-dead phone is heard, not just seen.
-                    alarm = it == 100 || it == 10,
+                    // 100% always rings.
+                    alarm = true,
                     vibration = true
                 )
             },
             connectionAlerts = ConnectionAlertSetting.ALL_IDS.map { defaultConnectionAlert(it) },
             overheat = OverheatSetting.defaults(),
             voiceAnnounce = false,
-            repeatFullReminder = true
+            repeatFullReminder = true,
+            appFullyStopped = false
         )
     }
 
     fun thresholdFor(percent: Int): ThresholdSetting? =
         thresholds.firstOrNull { it.percent == percent }
-            ?: if (percent == customPercent) ThresholdSetting(percent, true, true, percent == 100, true) else null
+            ?: if (percent == customPercent) ThresholdSetting(percent, true, true, true, true) else null
 
     fun connectionAlertFor(id: String): ConnectionAlertSetting? =
         connectionAlerts.firstOrNull { it.id == id }
@@ -144,6 +154,8 @@ class SettingsRepository(private val context: Context) {
         val OVERHEAT_FIRED = booleanPreferencesKey("oh_fired")
         val VOICE_ANNOUNCE = booleanPreferencesKey("voice_announce")
         val REPEAT_FULL_REMINDER = booleanPreferencesKey("repeat_full_reminder")
+        /** "অ্যাপ সম্পূর্ণ বন্ধ" — local kill switch (Part C, issue 10). */
+        val APP_FULLY_STOPPED = booleanPreferencesKey("app_fully_stopped")
         /** Finished sessions, newest last: "startMs|startPct|endMs|endPct;...". Max 30. */
         val HISTORY = stringPreferencesKey("charge_history")
         /** Open session, if charging: "startMs|startPct". Absent = no open session. */
@@ -182,7 +194,11 @@ class SettingsRepository(private val context: Context) {
             customPercent = custom,
             thresholds = percents.map { p ->
                 val d = defaults.thresholdFor(p)
-                    ?: ThresholdSetting(p, p == custom, true, false, true)
+                    // A custom % the user typed in is their chosen
+                    // alert level: it must ring by default. (It used
+                    // to be created with alarm off, so saving e.g.
+                    // 85% only showed a notification and never rang.)
+                    ?: ThresholdSetting(p, p == custom, true, true, true)
                 ThresholdSetting(
                     percent = p,
                     enabled = prefs[Keys.enabled(p)] ?: d.enabled,
@@ -211,7 +227,8 @@ class SettingsRepository(private val context: Context) {
                 )
             },
             voiceAnnounce = prefs[Keys.VOICE_ANNOUNCE] ?: defaults.voiceAnnounce,
-            repeatFullReminder = prefs[Keys.REPEAT_FULL_REMINDER] ?: defaults.repeatFullReminder
+            repeatFullReminder = prefs[Keys.REPEAT_FULL_REMINDER] ?: defaults.repeatFullReminder,
+            appFullyStopped = prefs[Keys.APP_FULLY_STOPPED] ?: defaults.appFullyStopped
         )
     }
 
@@ -238,7 +255,22 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setCustomPercent(percent: Int) {
-        context.dataStore.edit { it[Keys.CUSTOM_PERCENT] = percent.coerceIn(1, 100) }
+        val value = percent.coerceIn(1, 100)
+        context.dataStore.edit {
+            it[Keys.CUSTOM_PERCENT] = value
+            // Saving a custom % means "alert me at this level": turn
+            // the threshold itself on, with its alarm, so the user
+            // does not also have to find the row in the list and
+            // switch its alarm on by hand. This also covers a custom
+            // % that matches a built-in one (e.g. 80%), whose
+            // built-in default is off. The list switches still win
+            // afterwards — turning the alarm off there stays off
+            // until the % is saved again.
+            it[Keys.enabled(value)] = true
+            it[Keys.notification(value)] = true
+            it[Keys.alarm(value)] = true
+            it[Keys.vibration(value)] = true
+        }
     }
 
     suspend fun setThreshold(setting: ThresholdSetting) {
@@ -274,6 +306,17 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setRepeatFullReminder(enabled: Boolean) {
         context.dataStore.edit { it[Keys.REPEAT_FULL_REMINDER] = enabled }
+    }
+
+    /** "অ্যাপ সম্পূর্ণ বন্ধ" flag (Part C, issue 10). The ViewModel's
+        toggle handler does the actual stopping/resuming (cancel work,
+        stop alarm, unregister monitor); this only persists the flag. */
+    val appFullyStopped: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.APP_FULLY_STOPPED] ?: false
+    }
+
+    suspend fun setAppFullyStopped(stopped: Boolean) {
+        context.dataStore.edit { it[Keys.APP_FULLY_STOPPED] = stopped }
     }
 
     /** True once the first-launch permission checklist was shown and dismissed. */

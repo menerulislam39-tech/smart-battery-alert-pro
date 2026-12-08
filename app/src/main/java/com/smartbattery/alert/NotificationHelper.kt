@@ -99,7 +99,7 @@ object NotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(openAppIntent(context))
-            .addAction(android.R.drawable.ic_media_pause, context.getString(R.string.stop_alarm), stopPending)
+            .addAction(android.R.drawable.ic_media_pause, "বন্ধ করো", stopPending)
             .setOngoing(true)
             .build()
     }
@@ -113,7 +113,9 @@ object NotificationHelper {
      * the manifest for Android 14+). If the system/user has not granted the
      * full-screen intent, this same notification still arrives as a
      * high-priority heads-up notification, and tapping it opens the
-     * alarm screen.
+     * alarm screen. Either way the "বন্ধ করো" action below stops the
+     * ringing at once — the alarm can always be stopped from the
+     * notification shade, even when the full-screen screen never appears.
      */
     fun alarmNotification(context: Context, percent: Int): android.app.Notification {
         createChannels(context)
@@ -141,7 +143,7 @@ object NotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setFullScreenIntent(fullScreenPending, true)
             .setContentIntent(fullScreenPending)
-            .addAction(android.R.drawable.ic_media_pause, context.getString(R.string.stop_alarm), stopPending)
+            .addAction(android.R.drawable.ic_media_pause, "বন্ধ করো", stopPending)
             .setOngoing(true)
             .build()
     }

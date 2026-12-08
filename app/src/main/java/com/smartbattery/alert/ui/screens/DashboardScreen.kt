@@ -20,6 +20,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -67,6 +68,40 @@ fun DashboardScreen(
     ) {
         Text("Smart Battery Alert Pro", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(16.dp))
+
+        // "অ্যাপ সম্পূর্ণ বন্ধ" (Part C, issue 10): shown first, even
+        // before any battery reading arrives, so the stopped state is
+        // never hidden behind the skeleton.
+        if (settings.appFullyStopped) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer
+                )
+            ) {
+                Column(
+                    Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "⛔ অ্যাপ সম্পূর্ণ বন্ধ আছে",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Text(
+                        "কোনো অ্যালার্ম, নোটিফিকেশন বা ব্যাকগ্রাউন্ড চেক চলবে না — " +
+                            "অ্যাপ এখন শূন্য চার্জ খাবে।",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    Button(
+                        onClick = { viewModel.setAppFullyStopped(false) },
+                        modifier = Modifier.heightIn(min = 56.dp)
+                    ) { Text("আবার চালু করো") }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
 
         // First launch: no battery reading yet — show skeleton
         // placeholders (the menarul.tech-style shimmer) instead of a
@@ -152,6 +187,42 @@ fun DashboardScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+        // "অ্যাপ সম্পূর্ণ বন্ধ" toggle (Part C, issue 10): visible while
+        // the app is running, so the user can stop everything from here
+        // without opening Settings. When stopped, the red banner above
+        // replaces this card.
+        if (!settings.appFullyStopped) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "অ্যাপ সম্পূর্ণ বন্ধ",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = settings.appFullyStopped,
+                            onCheckedChange = { viewModel.setAppFullyStopped(it) }
+                        )
+                    }
+                    Text(
+                        "চালু করলে সব ব্যাকগ্রাউন্ড কাজ বন্ধ হবে — কোনো অ্যালার্ম, " +
+                            "নোটিফিকেশন বা ১৫ মিনিটের ব্যাকআপ চেক চলবে না। " +
+                            "আবার বন্ধ করলে আগের মোডেই ফিরবে।",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -298,7 +369,13 @@ private fun ChargingEstimateCard(estimate: ChargingEstimate) {
                     )
                 }
                 ChargingEstimate.NotCharging -> {
-                    // Unreachable: the card is only shown while charging.
+                    // The card is only shown while charging, so this
+                    // just means no reading has fed the sampler yet —
+                    // never leave the card blank while charging.
+                    Text(
+                        "হিসাব হচ্ছে… — চার্জের গতি মাপা হচ্ছে।",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
                 }
             }
         }

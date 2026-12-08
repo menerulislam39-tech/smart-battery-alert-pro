@@ -16,6 +16,11 @@ data class RemoteStatus(
     val message: String
 )
 
+/** Firebase Realtime Database HTTP error, carrying the status code so
+    callers can tell "wrong rules / not public yet" (401/403) apart
+    from a network failure. */
+class FirebaseHttpException(val code: Int) : Exception("Firebase HTTP $code")
+
 /**
  * Firebase control, plain REST (no Firebase SDK) — the same style as
  * [AppUpdater] (one HttpURLConnection GET, org.json parsing).
@@ -209,6 +214,16 @@ object FirebaseControl {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: FirebaseHttpException) {
+                // 401/403 = the database rules do not allow public read
+                // yet (or the node is private). Retrying every few
+                // seconds cannot fix that — it only burns battery and
+                // data while the app is open. Stop the stream; the
+                // one-shot fetches (foreground check + 15-min backup)
+                // keep refreshing the cache, and the stream restarts
+                // on the next foreground return once the rules are fixed.
+                if (e.code == 401 || e.code == 403) return@withContext
+                // Any other HTTP error: fall through to the backoff below.
             } catch (_: Exception) {
                 // Network drop: fall through to the backoff below.
             }
@@ -228,7 +243,10 @@ object FirebaseControl {
             setRequestProperty("Accept", "text/event-stream")
         }
         val code = connection.responseCode
-        if (code !in 200..299) throw IllegalStateException("HTTP $code")
+        if (code !in 200..299) {
+            connection.disconnect()
+            throw FirebaseHttpException(code)
+        }
         return connection
     }
 
@@ -241,7 +259,7 @@ object FirebaseControl {
         }
         try {
             val code = connection.responseCode
-            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            if (code !in 200..299) throw FirebaseHttpException(code)
             return connection.inputStream.bufferedReader().use { it.readText() }
         } finally {
             connection.disconnect()

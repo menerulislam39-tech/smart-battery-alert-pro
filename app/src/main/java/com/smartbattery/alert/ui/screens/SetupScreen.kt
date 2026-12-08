@@ -15,6 +15,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -29,6 +33,12 @@ import com.smartbattery.alert.PermissionChecker
  * back from a settings page re-checks the status (MainActivity.onResume
  * → viewModel.refreshNow), so a granted permission shows ✓ right away.
  *
+ * This screen is NOT first-launch-only: MainActivity shows it again on
+ * every launch while any checklist permission is still missing (the
+ * setupDone flag survives app updates, so a user who updated without
+ * ever granting a permission would otherwise never see this list
+ * again). The "ড্যাশবোর্ডে যাও" button always lets the user skip.
+ *
  * The app stays event-driven and light on battery: it never runs in the
  * background, and this screen never asks for a foreground service,
  * autostart, or any keep-alive. Exact alarms are not used either (only
@@ -39,6 +49,7 @@ import com.smartbattery.alert.PermissionChecker
 fun SetupScreen(
     notificationGranted: Boolean,
     batteryOptimizationExempt: Boolean,
+    overlayGranted: Boolean,
     fullScreenIntentAllowed: Boolean,
     canInstallUnknownApps: Boolean,
     onRequestNotificationPermission: () -> Unit,
@@ -46,6 +57,9 @@ fun SetupScreen(
 ) {
     val context = LocalContext.current
     val fullScreenNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+    // HyperOS / MIUI phones get a second, direct button on the overlay
+    // row (see below): the standard page is not the whole story there.
+    val isMiui = remember { PermissionChecker.isMiui() }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -84,7 +98,36 @@ fun SetupScreen(
             onClick = { PermissionChecker.openIgnoreBatteryOptimizationRequest(context) }
         )
         PermissionChecklistItem(
-            title = "৩. ফুল-স্ক্রিন নোটিফিকেশন (Android 14+)",
+            title = "৩. অন্য অ্যাপের উপরে দেখাও",
+            why = "লক স্ক্রিনের উপরে বড় \"চার্জ থেকে খুলো\" অ্যালার্ম স্ক্রিন দেখাতে লাগবে — " +
+                "বিশেষ করে Xiaomi HyperOS / MIUI ফোনে এটা ছাড়া অ্যালার্ম স্ক্রিন আসে না।",
+            granted = overlayGranted,
+            button = "সেটিংস খুলো",
+            onClick = { PermissionChecker.openOverlaySettings(context) },
+            // HyperOS needs TWO switches on, not one: the standard
+            // "Display over other apps" page AND the MIUI-level
+            // "Show pop-up windows" (পপ-আপ উইন্ডো দেখাও) under App
+            // info → Permissions → Other permissions. The second
+            // button opens that MIUI page directly (deep link:
+            // miui.intent.action.APP_PERM_EDITOR + extra_pkgname);
+            // if it does not open, App info opens instead.
+            extraHint = if (isMiui) {
+                "HyperOS-এ দুটো সুইচই চালু লাগবে — উপরের পেজে " +
+                    "\"অন্য অ্যাপের উপরে দেখাও\" আর নিচের বাটনের পেজে " +
+                    "Permissions → Other permissions-এ \"পপ-আপ উইন্ডো দেখাও\"। " +
+                    "দুটোর একটাও বন্ধ থাকলে লক স্ক্রিনে অ্যালার্ম আসবে না।"
+            } else {
+                null
+            },
+            extraButton = if (isMiui) "HyperOS পপ-আপ সেটিংস খুলো" else null,
+            onExtraClick = {
+                if (!PermissionChecker.openMiuiPermissionEditor(context)) {
+                    PermissionChecker.openAppDetails(context)
+                }
+            }
+        )
+        PermissionChecklistItem(
+            title = "৪. ফুল-স্ক্রিন নোটিফিকেশন (Android 14+)",
             why = "লক স্ক্রিনের উপরে বড় \"চার্জ থেকে খুলো\" স্ক্রিন দেখাতে লাগবে।",
             granted = fullScreenIntentAllowed,
             notNeeded = !fullScreenNeeded,
@@ -92,7 +135,7 @@ fun SetupScreen(
             onClick = { PermissionChecker.openFullScreenIntentSettings(context) }
         )
         PermissionChecklistItem(
-            title = "৪. অজানা অ্যাপ ইনস্টল",
+            title = "৫. অজানা অ্যাপ ইনস্টল",
             why = "অ্যাপের ভেতর থেকে আপডেট ইনস্টল করতে লাগবে।",
             granted = canInstallUnknownApps,
             button = "সেটিংস খুলো",
@@ -139,7 +182,16 @@ fun SetupScreen(
     }
 }
 
-/** One checklist row: why (Bengali), live ✓ status, and the button that opens the exact system page. */
+/** One checklist row: why (Bengali), live ✓ status, and the button that opens the exact system page.
+ *
+ * "attempted" is remembered per row: once the user has tapped the
+ * button and come back from the settings page, a still-missing
+ * permission no longer shows the plain "এখনো দেওয়া হয়নি" — it shows
+ * "চালু হয়নি — আবার চেষ্টা করো" and the button becomes "আবার চেষ্টা
+ * করো". The status itself is re-read from the system on every
+ * onResume (MainActivity → viewModel.refreshNow), so this message
+ * only appears when the real granted state is still false.
+ */
 @Composable
 private fun PermissionChecklistItem(
     title: String,
@@ -147,8 +199,12 @@ private fun PermissionChecklistItem(
     granted: Boolean,
     notNeeded: Boolean = false,
     button: String?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    extraHint: String? = null,
+    extraButton: String? = null,
+    onExtraClick: (() -> Unit)? = null
 ) {
+    var attempted by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         Text(why, style = MaterialTheme.typography.bodyMedium)
@@ -156,14 +212,29 @@ private fun PermissionChecklistItem(
             text = when {
                 notNeeded -> "✓ এই ফোনে দরকার নেই"
                 granted -> "✓ দেওয়া হয়েছে"
+                attempted -> "চালু হয়নি — আবার চেষ্টা করো"
                 else -> "এখনো দেওয়া হয়নি"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = if (granted || notNeeded) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.error
         )
+        if (!granted && !notNeeded && extraHint != null) {
+            Text(
+                extraHint,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
         if (button != null && !granted && !notNeeded) {
-            OutlinedButton(onClick = onClick) { Text(button) }
+            OutlinedButton(onClick = { attempted = true; onClick() }) {
+                Text(if (attempted) "আবার চেষ্টা করো" else button)
+            }
+        }
+        if (extraButton != null && onExtraClick != null && !granted && !notNeeded) {
+            OutlinedButton(onClick = { attempted = true; onExtraClick() }) {
+                Text(extraButton)
+            }
         }
     }
 }

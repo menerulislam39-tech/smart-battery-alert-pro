@@ -40,10 +40,32 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: BatteryViewModel by viewModels()
 
+    /**
+     * True only when the notification request was started from the Setup
+     * checklist's "অনুমতি দাও" button — not from the automatic request
+     * in onCreate. The launcher callback uses it to decide whether a
+     * permanently-denied permission should open the system settings
+     * page (a launch-time denial must never yank the user there).
+     */
+    private var notificationRequestFromSetup = false
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         viewModel.refreshNow()
+        // Checklist tap, but the system showed no dialog: the permission
+        // is permanently denied ("don't ask again" from an earlier
+        // build, or denied before this checklist existed). The launcher
+        // silently does nothing in that state, so take the user to the
+        // exact notification settings page instead of leaving the
+        // checklist stuck on "not granted" for ever.
+        if (notificationRequestFromSetup &&
+            !NotificationHelper.hasPermission(this) &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            PermissionChecker.openNotificationSettings(this)
+        }
+        notificationRequestFromSetup = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,17 +91,12 @@ class MainActivity : ComponentActivity() {
             SmartBatteryAlertProTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     // First launch opens the permission checklist (Setup);
-                    // afterwards the dashboard. setupDone is null until
-                    // DataStore loads — the real value decides, never the
-                    // "not loaded yet" placeholder.
+                    // afterwards the dashboard — unless a permission the
+                    // alarm needs is still missing (see below). setupDone
+                    // is null until DataStore loads — the real value
+                    // decides, never the "not loaded yet" placeholder.
                     val setupDone by viewModel.setupDone.collectAsState()
                     var screen by remember { mutableStateOf<Screen?>(null) }
-                    LaunchedEffect(setupDone) {
-                        val done = setupDone ?: return@LaunchedEffect
-                        if (screen == null) {
-                            screen = if (done) Screen.DASHBOARD else Screen.SETUP
-                        }
-                    }
                     val battery by viewModel.battery.collectAsState()
                     val settings by viewModel.settings.collectAsState()
                     val alarmPlaying by viewModel.alarmPlaying.collectAsState()
@@ -93,6 +110,31 @@ class MainActivity : ComponentActivity() {
                     val updateCheckStatus by viewModel.updateCheckStatus.collectAsState()
                     val updateDownloadState by viewModel.updateDownloadState.collectAsState()
                     val remoteStatus by viewModel.remoteStatus.collectAsState()
+                    // The checklist is not first-launch-only: setupDone
+                    // survives app updates, so a user who updated without
+                    // ever granting a permission would otherwise never see
+                    // the checklist again. While any alarm-critical
+                    // permission is still missing, open Setup on every
+                    // launch — the "ড্যাশবোর্ডে যাও" button always lets
+                    // the user skip. ("Install unknown apps" is left out
+                    // on purpose: it is only for in-app updates, not for
+                    // alarms.) Overlay comes from the ViewModel flow
+                    // (re-checked in refreshNow on every onResume), so
+                    // returning from a settings page updates this row
+                    // even when no other permission changed.
+                    val fullScreenNeeded =
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    val overlayGranted by viewModel.overlayGranted.collectAsState()
+                    val permissionsMissing = !notificationGranted ||
+                        !batteryOptimizationExempt ||
+                        !overlayGranted ||
+                        (fullScreenNeeded && !fullScreenIntentAllowed)
+                    LaunchedEffect(setupDone) {
+                        val done = setupDone ?: return@LaunchedEffect
+                        if (screen == null) {
+                            screen = if (!done || permissionsMissing) Screen.SETUP else Screen.DASHBOARD
+                        }
+                    }
                     // Admin kill switch: while off, the whole app is
                     // replaced by the "অ্যাপটি বন্ধ আছে" screen.
                     val remoteDisabled = remoteStatus?.enabled == false
@@ -109,10 +151,12 @@ class MainActivity : ComponentActivity() {
                         Screen.SETUP -> SetupScreen(
                             notificationGranted = notificationGranted,
                             batteryOptimizationExempt = batteryOptimizationExempt,
+                            overlayGranted = overlayGranted,
                             fullScreenIntentAllowed = fullScreenIntentAllowed,
                             canInstallUnknownApps = canInstallUnknownApps,
                             onRequestNotificationPermission = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationRequestFromSetup = true
                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
                             },
@@ -171,6 +215,7 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
+            notificationRequestFromSetup = false
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }

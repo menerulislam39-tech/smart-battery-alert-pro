@@ -8,6 +8,7 @@ import com.smartbattery.alert.BatteryAlertEngine
 import com.smartbattery.alert.BatteryManagerHelper
 import com.smartbattery.alert.ConnectionAlertEngine
 import com.smartbattery.alert.FirebaseControl
+import com.smartbattery.alert.OperatingMode
 import com.smartbattery.alert.SettingsRepository
 import kotlinx.coroutines.flow.first
 
@@ -17,6 +18,12 @@ import kotlinx.coroutines.flow.first
  * no foreground service. If the app was killed, this is what can still
  * catch a missed 100% alert. Disabled automatically in BACKGROUND OFF
  * mode and when the user turns backup checking off.
+ *
+ * Battery-drain fix (Part C, issue 8): the local gates are checked
+ * FIRST, from DataStore only — no network at all when the app is
+ * fully stopped, in BACKGROUND OFF mode, with backup checking off,
+ * or already remotely disabled. Before this fix the worker did two
+ * Firebase GETs on every run even when it was about to do nothing.
  *
  * Every run also refreshes the Firebase status + update into the
  * DataStore cache (two tiny GETs): even with the app closed, a new
@@ -31,6 +38,13 @@ class BatteryBackupWorker(
 
     override suspend fun doWork(): Result {
         val repository = SettingsRepository(applicationContext)
+        // Local gates first — no network, no battery read, no work.
+        val settings = repository.settings.first()
+        if (settings.appFullyStopped) return Result.success()
+        if (settings.mode != OperatingMode.SMART_EVENT || !settings.backupChecking) {
+            return Result.success()
+        }
+        if (repository.remoteDisabled.first()) return Result.success()
         // Admin kill switch + update, refreshed from Firebase first:
         // with the app closed this is how a new value arrives (within
         // 15 minutes), and how a switched-off kill switch stops a
@@ -46,10 +60,7 @@ class BatteryBackupWorker(
             }
         }
         FirebaseControl.fetchRemoteUpdate()?.let { repository.setRemoteUpdate(it) }
-        // Admin kill switch (cached): while off, the backup check does nothing.
-        if (repository.remoteDisabled.first()) return Result.success()
         val info = BatteryManagerHelper.readCurrent(applicationContext) ?: return Result.success()
-        val settings = repository.settings.first()
         BatteryAlertEngine.onBatteryChanged(applicationContext, settings, info)
         // Same run also catches a WiFi change that happened while the
         // app process was dead: the NetworkCallback is gone then, so

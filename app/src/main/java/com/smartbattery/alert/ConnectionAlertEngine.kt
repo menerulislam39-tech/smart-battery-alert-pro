@@ -6,11 +6,12 @@ import android.net.NetworkCapabilities
 import kotlinx.coroutines.flow.first
 
 /**
- * Fires the three connection alerts: charger disconnected, WiFi
- * disconnected, and WiFi connected with real internet.
+ * Fires the four connection alerts: charger connected, charger
+ * disconnected, WiFi disconnected, and WiFi connected with real internet.
  *
  * Rules (same spirit as the battery thresholds):
  * - Only in SMART_EVENT mode (BACKGROUND OFF never fires automatically).
+ * - "অ্যাপ সম্পূর্ণ বন্ধ" stops every alert here too.
  * - Each alert has its own Enabled / Notification / Alarm sound /
  *   Vibration switches in Settings ("Connection alerts").
  * - These alerts are notification + alarm sound + vibration ONLY.
@@ -55,6 +56,7 @@ object ConnectionAlertEngine {
         repository.setLastWifiState(current)
         if (previous == null || previous == current) return
         if (settings.mode != OperatingMode.SMART_EVENT) return
+        if (settings.appFullyStopped) return
         if (current) fireWifiConnected(appContext, settings) else fireWifiDisconnected(appContext, settings)
     }
 
@@ -62,6 +64,18 @@ object ConnectionAlertEngine {
     suspend fun syncWifiBaseline(context: Context) {
         val appContext = context.applicationContext
         SettingsRepository(appContext).setLastWifiState(isWifiConnectedWithInternet(appContext))
+    }
+
+    /** Charger plugged in: "চার্জার লাগানো হয়েছে" + current %. */
+    suspend fun fireChargerConnected(context: Context, settings: AppSettings, percent: Int) {
+        val alert = settings.connectionAlertFor(ConnectionAlertSetting.CHARGER_CONNECTED) ?: return
+        val percentBn = if (percent >= 0) toBengaliDigits(percent) else null
+        val text = if (percentBn != null) {
+            "ব্যাটারি $percentBn% — চার্জ হচ্ছে"
+        } else {
+            "চার্জার লাগানো হয়েছে"
+        }
+        fire(context, settings, alert, "চার্জার লাগানো হয়েছে", text)
     }
 
     suspend fun fireChargerDisconnected(context: Context, settings: AppSettings, percent: Int) {
@@ -93,6 +107,10 @@ object ConnectionAlertEngine {
         text: String
     ) {
         if (settings.mode != OperatingMode.SMART_EVENT) return
+        // "অ্যাপ সম্পূর্ণ বন্ধ" gate: no connection alert fires while
+        // fully stopped — this also covers the WiFi NetworkCallback
+        // path (ConnectionMonitor), which has no other gate.
+        if (settings.appFullyStopped) return
         if (!alert.enabled) return
         if (alert.notification && NotificationHelper.hasPermission(context)) {
             NotificationHelper.showBatteryNotification(context, title, text)

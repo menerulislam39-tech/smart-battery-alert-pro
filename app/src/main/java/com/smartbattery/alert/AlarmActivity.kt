@@ -1,6 +1,9 @@
 package com.smartbattery.alert
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -27,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.smartbattery.alert.ui.theme.DangerRed
 import com.smartbattery.alert.ui.theme.SmartBatteryAlertProTheme
 
@@ -45,6 +49,16 @@ import com.smartbattery.alert.ui.theme.SmartBatteryAlertProTheme
  * stays visible on the lock screen, and FLAG_KEEP_SCREEN_ON so the
  * display does not sleep while the alarm rings. Back press stops the
  * alarm too — the alarm must never keep ringing with no way to stop it.
+ *
+ * Stopping the alarm, every path:
+ * - the big red "বন্ধ করো" button below (always visible on this screen),
+ * - the Back button,
+ * - the "বন্ধ করো" action on the alarm notification (works even when
+ *   this screen never appeared),
+ * - unplugging the charger — this screen listens for
+ *   ACTION_POWER_DISCONNECTED itself and closes (the AlarmService
+ *   stops the sound the same way), because unplugging is exactly what
+ *   the alarm asks for.
  */
 class AlarmActivity : ComponentActivity() {
 
@@ -54,9 +68,23 @@ class AlarmActivity : ComponentActivity() {
 
     private var percent by mutableIntStateOf(100)
 
+    /** Charger unplugged while the alarm screen is up: close the screen (and stop the sound). */
+    private val unplugReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_POWER_DISCONNECTED) {
+                stopAndFinish()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         percent = intent?.getIntExtra(EXTRA_PERCENT, 100) ?: 100
+        ContextCompat.registerReceiver(
+            this, unplugReceiver,
+            IntentFilter(Intent.ACTION_POWER_DISCONNECTED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -118,9 +146,20 @@ class AlarmActivity : ComponentActivity() {
         percent = intent.getIntExtra(EXTRA_PERCENT, percent)
     }
 
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(unplugReceiver) }
+        // Safety net: if this screen is going away for good (any finish
+        // path, not a rotation), the sound must not keep ringing behind
+        // it. Config changes do not finish the activity, so a rotation
+        // never stops the alarm by accident.
+        if (isFinishing) {
+            AlarmManagerHelper.stopAlarm()
+        }
+        super.onDestroy()
+    }
+
     private fun stopAndFinish() {
-        AlarmManagerHelper.stopAlarm()
-        AlarmManagerHelper.stopAlarmService(this)
+        AlarmManagerHelper.stopAlarmCompletely(this)
         finish()
     }
 }

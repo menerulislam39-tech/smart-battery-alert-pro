@@ -6,13 +6,16 @@ plugins {
 
 android {
     namespace = "com.smartbattery.alert"
+    // SDK 35 ceiling: AGP 8.7.3 supports max API 35. SDK 36 needs
+    // AGP 8.13.2 + Gradle 8.14.8 (wrapper + CI workflow, out of scope
+    // for this part) — see root build.gradle.kts.
     compileSdk = 35
 
     defaultConfig {
         applicationId = "com.smartbattery.alert"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
+        versionCode = 5
         versionName = "0000000001"
     }
 

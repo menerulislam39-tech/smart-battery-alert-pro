@@ -7,8 +7,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +76,24 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     )
     val fullScreenIntentAllowed: StateFlow<Boolean> = _fullScreenIntentAllowed
 
+    /**
+     * Overlay ("Display over other apps") state. This used to be read
+     * straight from the system inside MainActivity's composition — a
+     * plain read that only re-ran when some OTHER state triggered a
+     * recomposition. Returning from the overlay settings page calls
+     * refreshNow(), but if no other permission flow changed value,
+     * StateFlow emitted nothing, nothing recomposed, and the checklist
+     * kept showing "not granted" even after the user tapped Allow —
+     * exactly the "Allow চাপলেও চালু হয় না" report. As a flow it is
+     * re-checked in refreshNow() like every other permission, so the
+     * row (and the launch gating in MainActivity) follows the real
+     * system state.
+     */
+    private val _overlayGranted = MutableStateFlow(
+        PermissionChecker.canDrawOverlays(application.applicationContext)
+    )
+    val overlayGranted: StateFlow<Boolean> = _overlayGranted
+
     private val _canInstallUnknownApps = MutableStateFlow(
         PermissionChecker.canInstallUnknownApps(application.applicationContext)
     )
@@ -95,12 +115,32 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var streamJob: Job? = null
 
+    /**
+     * Alarm-state poll job: only while the main screen is open.
+     * The real alarm is played by AlarmService through
+     * AlarmManagerHelper's shared player, and the engine path never
+     * told this ViewModel — so [alarmPlaying] used to stay false
+     * while a real alarm rang and the Dashboard "Stop Alarm" button
+     * stayed disabled. Re-reading the player once a second keeps
+     * the button (and the "Alarm: RINGING" row) true to life.
+     */
+    @Volatile
+    private var alarmPollJob: Job? = null
+
     /** Starts the Firebase live stream (SSE): an admin change to the
         kill switch or the update arrives at once, no reopening, no
         polling. Safe to call twice — the old stream is cancelled
-        first. Stopped by [stopLiveStream] when the screen closes. */
+        first. Stopped by [stopLiveStream] when the screen closes.
+        Also starts the alarm-state poll, so a real (engine-driven)
+        alarm enables the Dashboard "Stop Alarm" button within a
+        second of starting to ring. */
     fun startLiveStream() {
         stopLiveStream()
+        // Fully-stopped app must not open the stream (or the alarm
+        // poll) when the screen comes back — the toggle handler
+        // restarts it explicitly when re-enabled.
+        if (settings.value.appFullyStopped) return
+        startAlarmPoll()
         streamJob = viewModelScope.launch(Dispatchers.IO) {
             FirebaseControl.streamControl(
                 onStatus = { status ->
@@ -120,10 +160,33 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Stops the live stream (screen closed / app backgrounded). */
+    /** Stops the live stream (screen closed / app backgrounded) and
+        the alarm-state poll with it. */
     fun stopLiveStream() {
         streamJob?.cancel()
         streamJob = null
+        alarmPollJob?.cancel()
+        alarmPollJob = null
+    }
+
+    /**
+     * Re-reads the shared alarm player once a second while the main
+     * screen is open. Only the player knows whether a real alarm is
+     * ringing (the engine starts it through AlarmService, without
+     * going through this ViewModel), so the Dashboard "Stop Alarm"
+     * button and the "Alarm: RINGING" row follow this value.
+     * runCatching: isPlaying can throw if the player was just
+     * released on another thread — that means "not playing".
+     */
+    private fun startAlarmPoll() {
+        alarmPollJob?.cancel()
+        alarmPollJob = viewModelScope.launch {
+            while (true) {
+                _alarmPlaying.value =
+                    runCatching { AlarmManagerHelper.isPlaying }.getOrDefault(false)
+                delay(1_000)
+            }
+        }
     }
 
     /** Shows the update banner for a live-streamed update, unless the
@@ -159,6 +222,13 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
+                // Fully stopped: do nothing at all on battery events —
+                // no state, estimate, widget, or tracker work, so a
+                // stopped app costs zero battery. (The engine, the
+                // manifest receiver, and the backup worker gate on the
+                // same flag; the receiver stays registered so Smart
+                // Event Mode alarms still fire promptly when running.)
+                if (settings.value.appFullyStopped) return
                 val info = BatteryManagerHelper.fromIntent(intent, context.applicationContext)
                 _battery.value = info
                 updateEstimate(info)
@@ -190,7 +260,7 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 // WiFi connection alerts need the NetworkCallback alive:
                 // register it in Smart Event Mode, unregister it in
                 // Background OFF mode (which promises no automatic checks).
-                if (current.mode == OperatingMode.SMART_EVENT) {
+                if (current.mode == OperatingMode.SMART_EVENT && !current.appFullyStopped) {
                     ConnectionMonitor.register(application.applicationContext)
                 } else {
                     ConnectionMonitor.unregister(application.applicationContext)
@@ -201,6 +271,7 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         streamJob?.cancel()
+        alarmPollJob?.cancel()
         runCatching {
             getApplication<Application>().applicationContext.unregisterReceiver(batteryReceiver)
         }
@@ -228,6 +299,8 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
             PermissionChecker.isIgnoringBatteryOptimizations(getApplication())
         _fullScreenIntentAllowed.value =
             PermissionChecker.canUseFullScreenIntent(getApplication())
+        _overlayGranted.value =
+            PermissionChecker.canDrawOverlays(getApplication())
         _canInstallUnknownApps.value =
             PermissionChecker.canInstallUnknownApps(getApplication())
         _alarmPlaying.value = AlarmManagerHelper.isPlaying
@@ -240,6 +313,9 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
      * Feeds one battery reading into the ETA sampler. Samples are kept
      * only while charging; unplugging (or a level drop) clears them so a
      * new charging session never inherits the old session's rate.
+     * Samples are kept for an hour: the estimator normally uses the
+     * last 30 minutes, and falls back to the full kept span when
+     * charging is too slow for 1% in 30 minutes.
      */
     private fun updateEstimate(info: BatteryInfo) {
         val now = System.currentTimeMillis()
@@ -254,7 +330,7 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
             chargeSamples.addLast(now to info.levelPercent)
         }
         while (chargeSamples.isNotEmpty() &&
-            chargeSamples.first().first < now - ChargingEstimator.WINDOW_MS
+            chargeSamples.first().first < now - ChargingEstimator.RETENTION_MS
         ) {
             chargeSamples.removeFirst()
         }
@@ -291,6 +367,41 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 BatteryAlertEngine.scheduleBackupWork(context, settings.value)
             } else {
                 BatteryAlertEngine.cancelBackupWork(context)
+            }
+        }
+    }
+
+    /**
+     * "অ্যাপ সম্পূর্ণ বন্ধ" toggle (Part C, issue 10).
+     *
+     * ON (stopped = true): everything stops right now — any ringing
+     * alarm (existing stop API), the 5-minute 100% reminder, ALL
+     * WorkManager jobs, the WiFi NetworkCallback, and the foreground
+     * Firebase live stream. The battery receiver, engine, and backup
+     * worker all gate on the persisted flag too, so nothing can
+     * re-fire from a battery event while stopped. The user's mode
+     * (Smart Event / Background OFF) is NOT changed, so turning the
+     * toggle back off resumes exactly the previous mode — and in
+     * Smart Event Mode the backup worker + WiFi monitor are
+     * re-scheduled / re-registered here.
+     */
+    fun setAppFullyStopped(stopped: Boolean) {
+        viewModelScope.launch {
+            val context = getApplication<Application>().applicationContext
+            repository.setAppFullyStopped(stopped)
+            if (stopped) {
+                stopLiveStream()
+                stopAlarm()
+                AlarmManagerHelper.cancelFullReminder(context)
+                WorkManager.getInstance(context).cancelAllWork()
+                ConnectionMonitor.unregister(context)
+            } else {
+                val current = settings.value.copy(appFullyStopped = false)
+                if (current.mode == OperatingMode.SMART_EVENT) {
+                    BatteryAlertEngine.scheduleBackupWork(context, current)
+                    ConnectionMonitor.register(context)
+                }
+                startLiveStream()
             }
         }
     }

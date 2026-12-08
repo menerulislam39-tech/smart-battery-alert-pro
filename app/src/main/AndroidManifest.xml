@@ -15,6 +15,12 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Full-screen alarm screen over the lock screen (Android 14+). -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- "Display over other apps": the lock-screen alarm screen needs
+         this on top of the full-screen intent — HyperOS / MIUI in
+         particular shows nothing over the lock screen without it.
+         Without this entry the system never even offers the toggle
+         for this app, so Settings.canDrawOverlays stays false. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Read WiFi / network state for the connection alerts (normal
          permissions — no runtime prompt). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

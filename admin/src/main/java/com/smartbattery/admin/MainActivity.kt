@@ -113,6 +113,8 @@ private fun SecretScreen(viewModel: AdminViewModel) {
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth()
         )
+        Spacer(Modifier.height(8.dp))
+        Text("সেভ করার পর সিক্রেট যাচাই করা হবে — ভুল হলে সাথে সাথে জানিয়ে দেওয়া হবে।")
         Spacer(Modifier.height(16.dp))
         Button(
             onClick = { viewModel.saveSecret() },
@@ -156,7 +158,7 @@ private fun AdminScreen(viewModel: AdminViewModel) {
             }
         }
         OutlinedButton(
-            onClick = { viewModel.loadCurrent() },
+            onClick = { viewModel.loadCurrent(force = true) },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth()
         ) {

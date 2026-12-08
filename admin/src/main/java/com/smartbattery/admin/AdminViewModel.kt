@@ -61,9 +61,28 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var lastRemoteUpdate: AdminUpdateInfo? = null
 
+    /** Secret the current values were last loaded for. The auto-load
+        in init runs once per secret — the manual "বর্তমান মান পড়ো"
+        button and the post-save verification force a fresh read. */
+    @Volatile
+    private var lastLoadedSecret: String? = null
+
     /** Live Firebase stream job: only while the Admin screen is open. */
     @Volatile
     private var streamJob: Job? = null
+
+    /** One Bengali sentence for a Firebase failure — wrong secret,
+        offline, and other errors are told apart. */
+    private fun failureMessage(failed: AdminResult.Failed): String = when (failed.failure) {
+        AdminFailure.WRONG_SECRET ->
+            "সিক্রেট ভুল — Firebase console → Project settings → Service accounts → " +
+                "Database secrets থেকে সিক্রেট আবার কপি করে সেভ করো"
+        AdminFailure.OFFLINE ->
+            "ইন্টারনেট নেই — WiFi/ডেটা চালু করে আবার চেষ্টা করো"
+        AdminFailure.HTTP_ERROR ->
+            if (failed.httpCode != null) "Firebase থেকে পড়া যায়নি (HTTP ${failed.httpCode}) — পরে আবার চেষ্টা করো"
+            else "Firebase-এ পৌঁছানো যায়নি — পরে আবার চেষ্টা করো"
+    }
 
     /** Starts the live stream (SSE) with the given secret: values
         changed elsewhere arrive at once, no reopening, no polling.
@@ -102,7 +121,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     lastRemoteUpdate = update
                 },
-                isActive = { streamJob?.isActive == true }
+                isActive = { streamJob?.isActive == true },
+                // Wrong secret: the stream already stopped itself
+                // (no reconnect loop) — say so in plain Bengali.
+                onAuthError = {
+                    _result.value = "সিক্রেট ভুল — লাইভ আপডেট বন্ধ আছে। " +
+                        "নতুন সিক্রেট দিয়ে আবার সেভ করো।"
+                }
             )
         }
     }
@@ -121,15 +146,14 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             // When a secret appears (first save, or already saved), read
-            // the current values from Firebase right away.
+            // the current values from Firebase right away — once per
+            // secret, so the post-save verification does not fetch twice.
             var first = true
             store.secret.collect { value ->
                 if (first) {
                     first = false
                     _secretLoaded.value = true
                 }
-                // Pass the value along: the stateIn StateFlow may not
-                // have caught up yet when this collector runs.
                 if (value != null) loadCurrent(value)
             }
         }
@@ -163,77 +187,117 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         _updNotes.value = value
     }
 
-    /** Saves the typed secret on this phone, then reads the current values. */
+    /**
+     * Saves the typed secret on this phone, then verifies it right
+     * away with a real Firebase read: a wrong secret is reported at
+     * once instead of failing silently later.
+     */
     fun saveSecret() {
-        val value = _secretInput.value.trim()
+        // Copy-paste often brings a trailing newline, a space, or
+        // surrounding quotes — none of those belong in the secret.
+        val value = _secretInput.value.trim().trim('"', '\'')
         if (value.isEmpty()) {
             _result.value = "সিক্রেট লেখো — খালি রাখা যাবে না"
             return
         }
+        if (value.any { it.isWhitespace() }) {
+            _result.value = "সিক্রেটে ফাঁকা জায়গা থাকবে না — কপি করে আবার লেখো"
+            return
+        }
         viewModelScope.launch {
             _busy.value = true
-            store.saveSecret(value)
-            _secretInput.value = ""
-            _result.value = "সিক্রেট সেভ হয়েছে"
-            _busy.value = false
+            try {
+                store.saveSecret(value)
+                _secretInput.value = ""
+                _result.value = "সিক্রেট সেভ হয়েছে — যাচাই করা হচ্ছে…"
+            } finally {
+                _busy.value = false
+            }
+            // Verify now (forced read): the result tells whether the
+            // secret actually works. The init collector skips its own
+            // auto-load for this same secret.
+            loadCurrent(value, force = true)
         }
     }
 
-    /** Reads the current status + update from Firebase and fills the fields. */
-    fun loadCurrent(key: String? = secret.value) {
-        val secretKey = key ?: return
+    /**
+     * Reads the current status + update from Firebase and fills the
+     * fields. The secret is read straight from DataStore — NOT from
+     * the `secret` StateFlow, which can lag behind and used to make
+     * this button silently do nothing. [force] = true for the manual
+     * button and the post-save verification; the init auto-load runs
+     * only once per secret.
+     */
+    fun loadCurrent(key: String? = null, force: Boolean = false) {
         viewModelScope.launch {
+            val secretKey = key ?: store.getSecret()
+            if (secretKey == null) {
+                _result.value = "আগে Database secret সেভ করো"
+                return@launch
+            }
+            if (!force && secretKey == lastLoadedSecret) return@launch
+            lastLoadedSecret = secretKey
             _busy.value = true
-            val status = AdminFirebase.fetchStatus(secretKey)
-            val update = AdminFirebase.fetchUpdate(secretKey)
-            if (status != null) {
-                _statusEnabled.value = status.enabled
-                _statusMessage.value = status.message
-                lastRemoteStatus = status
+            try {
+                val status = AdminFirebase.fetchStatus(secretKey)
+                val update = AdminFirebase.fetchUpdate(secretKey)
+                val statusValue = (status as? AdminResult.Ok)?.value
+                val updateValue = (update as? AdminResult.Ok)?.value
+                if (statusValue != null) {
+                    _statusEnabled.value = statusValue.enabled
+                    _statusMessage.value = statusValue.message
+                    lastRemoteStatus = statusValue
+                }
+                if (updateValue != null) {
+                    _updVersionCode.value = updateValue.versionCode.toString()
+                    _updVersionName.value = updateValue.versionName
+                    _updApkUrl.value = updateValue.apkUrl
+                    _updNotes.value = updateValue.notes
+                    lastRemoteUpdate = updateValue
+                }
+                _result.value = when {
+                    status is AdminResult.Failed -> failureMessage(status)
+                    update is AdminResult.Failed -> failureMessage(update)
+                    updateValue == null -> "স্ট্যাটাস পড়া হয়েছে — আপডেট এখনো দেওয়া হয়নি"
+                    else -> "বর্তমান মান পড়া হয়েছে"
+                }
+            } finally {
+                _busy.value = false
             }
-            if (update != null) {
-                _updVersionCode.value = update.versionCode.toString()
-                _updVersionName.value = update.versionName
-                _updApkUrl.value = update.apkUrl
-                _updNotes.value = update.notes
-                lastRemoteUpdate = update
-            }
-            _result.value = when {
-                status == null && update == null -> "পড়া যায়নি — সিক্রেট আর ইন্টারনেট দেখো"
-                status == null || update == null -> "আংশিক পড়া গেছে — একটা নোড খালি থাকতে পারে"
-                else -> "বর্তমান মান পড়া হয়েছে"
-            }
-            _busy.value = false
         }
     }
 
     /** Writes the status switch + message to Firebase. */
     fun saveStatus() {
-        val key = secret.value ?: return
         viewModelScope.launch {
+            val key = store.getSecret()
+            if (key == null) {
+                _result.value = "আগে Database secret সেভ করো"
+                return@launch
+            }
             _busy.value = true
-            val ok = AdminFirebase.saveStatus(
-                key,
-                AdminRemoteStatus(_statusEnabled.value, _statusMessage.value)
-            )
-            if (ok) {
-                lastRemoteStatus = AdminRemoteStatus(_statusEnabled.value, _statusMessage.value)
+            try {
+                val result = AdminFirebase.saveStatus(
+                    key,
+                    AdminRemoteStatus(_statusEnabled.value, _statusMessage.value)
+                )
+                if (result is AdminResult.Ok) {
+                    lastRemoteStatus = AdminRemoteStatus(_statusEnabled.value, _statusMessage.value)
+                    _result.value = if (_statusEnabled.value) "অ্যাপ চালু করা হয়েছে ✅" else "অ্যাপ বন্ধ করা হয়েছে ✅"
+                } else {
+                    _result.value = "সেভ হয়নি — " + failureMessage(result as AdminResult.Failed)
+                }
+            } finally {
+                _busy.value = false
             }
-            _result.value = if (ok) {
-                if (_statusEnabled.value) "অ্যাপ চালু করা হয়েছে ✅" else "অ্যাপ বন্ধ করা হয়েছে ✅"
-            } else {
-                "সেভ হয়নি — সিক্রেট আর ইন্টারনেট দেখো"
-            }
-            _busy.value = false
         }
     }
 
     /** Writes the update info to Firebase. */
     fun saveUpdate() {
-        val key = secret.value ?: return
         val code = _updVersionCode.value.toLongOrNull()
         if (code == null || code <= 0) {
-            _result.value = "versionCode সংখ্যায় লেখো (যেমন 3)"
+            _result.value = "versionCode সংখ্যায় লেখো (এখন ৪ চলছে — নতুন আপডেটের কোড ৫ বা বেশি হতে হবে)"
             return
         }
         if (_updApkUrl.value.isBlank()) {
@@ -241,36 +305,37 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            val key = store.getSecret()
+            if (key == null) {
+                _result.value = "আগে Database secret সেভ করো"
+                return@launch
+            }
             _busy.value = true
-            val ok = AdminFirebase.saveUpdate(
-                key,
-                AdminUpdateInfo(
+            try {
+                val info = AdminUpdateInfo(
                     versionCode = code,
                     versionName = _updVersionName.value.trim(),
                     apkUrl = _updApkUrl.value.trim(),
                     notes = _updNotes.value.trim()
                 )
-            )
-            if (ok) {
-                lastRemoteUpdate = AdminUpdateInfo(
-                    versionCode = code,
-                    versionName = _updVersionName.value.trim(),
-                    apkUrl = _updApkUrl.value.trim(),
-                    notes = _updNotes.value.trim()
-                )
+                val result = AdminFirebase.saveUpdate(key, info)
+                if (result is AdminResult.Ok) {
+                    lastRemoteUpdate = info
+                    _result.value = "আপডেট সেভ হয়েছে ✅ — ইউজার অ্যাপ খুললেই জানবে"
+                } else {
+                    _result.value = "সেভ হয়নি — " + failureMessage(result as AdminResult.Failed)
+                }
+            } finally {
+                _busy.value = false
             }
-            _result.value = if (ok) {
-                "আপডেট সেভ হয়েছে ✅ — ইউজার অ্যাপ খুললেই জানবে"
-            } else {
-                "সেভ হয়নি — সিক্রেট আর ইন্টারনেট দেখো"
-            }
-            _busy.value = false
         }
     }
 
     /** Forgets the secret on this phone (back to the secret screen). */
     fun clearSecret() {
         viewModelScope.launch {
+            stopLiveStream()
+            lastLoadedSecret = null
             store.clearSecret()
             _result.value = null
         }

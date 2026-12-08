@@ -27,8 +27,18 @@ object BatteryAlertEngine {
 
     const val BACKUP_WORK_NAME = "battery-backup-check"
 
+    /** Last charging state seen in this process; null = not synced yet. */
+    @Volatile
+    private var lastCharging: Boolean? = null
+
     fun scheduleBackupWork(context: Context, settings: AppSettings) {
         val workManager = WorkManager.getInstance(context)
+        // Local kill switch (Part C, issue 10): fully stopped = no
+        // background work at all, whatever the mode says.
+        if (settings.appFullyStopped) {
+            workManager.cancelUniqueWork(BACKUP_WORK_NAME)
+            return
+        }
         if (settings.mode != OperatingMode.SMART_EVENT || !settings.backupChecking) {
             workManager.cancelUniqueWork(BACKUP_WORK_NAME)
             return
@@ -48,6 +58,9 @@ object BatteryAlertEngine {
     }
 
     suspend fun onBatteryChanged(context: Context, settings: AppSettings, info: BatteryInfo) {
+        // Local kill switch (Part C, issue 10): fully stopped = no
+        // threshold, overheat, or reminder fires from any path.
+        if (settings.appFullyStopped) return
         if (settings.mode != OperatingMode.SMART_EVENT) return
         if (info.levelPercent < 0) return
         val repository = SettingsRepository(context.applicationContext)
@@ -55,6 +68,26 @@ object BatteryAlertEngine {
         // no threshold, overheat, or reminder fires from any path.
         if (repository.remoteDisabled.first()) return
         val fired = repository.firedThresholds.first().toMutableSet()
+
+        // Charger unplugged: the next plug-in starts a new charging
+        // cycle, so every threshold re-arms. Without this, a threshold
+        // that fired once stays silent on the next charge unless the
+        // level first drops below it — e.g. 85% fires, the charger is
+        // unplugged at 90% and plugged back in at 88%, and 85% never
+        // rings again. (The manifest receiver also clears on
+        // POWER_DISCONNECTED; this covers the live/worker path when
+        // that broadcast is missed or delayed.)
+        if (lastCharging == null) {
+            // First reading in this process: sync with the stored
+            // open session, if one was left open by a killed process.
+            lastCharging = repository.hasOpenChargeSession()
+        }
+        val wasCharging = lastCharging ?: false
+        if (wasCharging && !info.isCharging) {
+            repository.clearFired()
+            fired.clear()
+        }
+        lastCharging = info.isCharging
 
         // A level drop below a fired threshold re-arms it.
         val reArmed = fired.filter { info.levelPercent < it }.toSet()

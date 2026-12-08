@@ -76,9 +76,10 @@ fun SettingsScreen(
         viewModel.setAlarmToneUri(uri?.toString())
     }
     var customText by remember(settings.customPercent) { mutableStateOf(settings.customPercent.toString()) }
+    var customSaved by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
 
-    val showMode = matchesQuery(query, "mode", "মোড", "background", "ব্যাকগ্রাউন্ড", "smart event", "backup", "ব্যাকআপ")
+    val showMode = matchesQuery(query, "mode", "মোড", "background", "ব্যাকগ্রাউন্ড", "smart event", "backup", "ব্যাকআপ", "বন্ধ", "সম্পূর্ণ বন্ধ", "stop", "থামাও")
     val showAlarm = matchesQuery(query, "alarm", "অ্যালার্ম", "sound", "সাউন্ড", "vibration", "ভাইব্রেশন", "tone", "টোন", "voice", "ভয়েস", "speak", "বলো")
     val showThresholds = matchesQuery(query, "threshold", "থ্রেশহোল্ড", "custom", "কাস্টম", "percent", "%") ||
         normalizeQuery(query).any { it.isDigit() }
@@ -140,6 +141,22 @@ fun SettingsScreen(
                         checked = settings.backupChecking,
                         enabled = settings.mode == OperatingMode.SMART_EVENT,
                         onChange = { viewModel.setBackupChecking(it) }
+                    )
+                    // "অ্যাপ সম্পূর্ণ বন্ধ" (Part C, issue 10): stops
+                    // everything — alarms, notifications, background
+                    // checks — until it is switched back off. The mode
+                    // above is kept, so switching back resumes it.
+                    SwitchRow(
+                        label = "অ্যাপ সম্পূর্ণ বন্ধ",
+                        checked = settings.appFullyStopped,
+                        enabled = true,
+                        onChange = { viewModel.setAppFullyStopped(it) }
+                    )
+                    Text(
+                        "চালু করলে সব ব্যাকগ্রাউন্ড কাজ বন্ধ হবে — কোনো অ্যালার্ম, " +
+                            "নোটিফিকেশন বা ১৫ মিনিটের ব্যাকআপ চেক চলবে না, অ্যাপ শূন্য চার্জ খাবে। " +
+                            "আবার বন্ধ করলে আগের মোডেই ফিরবে।",
+                        style = MaterialTheme.typography.labelMedium
                     )
                 }
             }
@@ -216,10 +233,20 @@ fun SettingsScreen(
                             )
                             Button(
                                 onClick = {
-                                    customText.toIntOrNull()?.let { viewModel.setCustomPercent(it) }
+                                    val value = customText.toIntOrNull()
+                                    if (value == null) {
+                                        customSaved = "একটা % লেখো (১–১০০)"
+                                    } else {
+                                        val saved = value.coerceIn(1, 100)
+                                        viewModel.setCustomPercent(saved)
+                                        customSaved = "সেভ হয়েছে — $saved% হলে অ্যালার্ম বাজবে (Smart Event Mode-এ)"
+                                    }
                                 },
                                 modifier = Modifier.heightIn(min = 56.dp)
                             ) { Text("Save") }
+                        }
+                        if (customSaved != null) {
+                            Text(customSaved!!, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -411,6 +438,8 @@ private fun ThresholdEditor(threshold: ThresholdSetting, onChange: (ThresholdSet
 
 /** Title + the Bengali message the alert actually shows, for one connection alert. */
 private fun connectionAlertLabel(id: String): Pair<String, String> = when (id) {
+    ConnectionAlertSetting.CHARGER_CONNECTED ->
+        "Charger connected" to "চার্জার লাগানো হয়েছে"
     ConnectionAlertSetting.CHARGER_DISCONNECTED ->
         "Charger disconnected" to "চার্জ বন্ধ হয়ে গেছে"
     ConnectionAlertSetting.WIFI_DISCONNECTED ->

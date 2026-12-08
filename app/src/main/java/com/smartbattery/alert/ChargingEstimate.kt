@@ -7,11 +7,17 @@ import kotlin.math.ceil
  * charging rate. No network, no extra permission.
  *
  * How the rate is found: the ViewModel keeps level samples (time + %)
- * while charging. The rate is the level gain over the last 10 minutes
+ * while charging. The rate is the level gain over the last 30 minutes
  * (oldest vs newest sample in that window), so one jumpy reading cannot
  * swing the estimate. A rate only counts once the level has risen at
  * least 1% over at least 1 minute — before that the UI shows
  * "Calculating…" instead of a made-up number.
+ *
+ * Slow charging (a weak charger, heavy use while charging, or the
+ * trickle near full) can gain less than 1% in 30 minutes. Then the
+ * 30-minute window holds too few samples, so the rate falls back to
+ * the oldest vs newest sample the ViewModel still keeps (up to one
+ * hour) — an approximate time beats "Calculating…" forever.
  *
  * The estimate is just that — an estimate. Charging slows down near
  * full and the charger/phone may throttle, so the real finish time can
@@ -45,7 +51,30 @@ sealed interface ChargingEstimate {
 object ChargingEstimator {
 
     /** Only samples inside this window count towards the rate. */
-    const val WINDOW_MS = 10 * 60 * 1000L
+    const val WINDOW_MS = 30 * 60 * 1000L
+
+    /**
+     * How long the ViewModel keeps level samples. Longer than the
+     * rate window on purpose: when charging is too slow for the
+     * 30-minute window to hold a 1% gain, the estimate falls back
+     * to the oldest vs newest kept sample (up to one hour back).
+     */
+    const val RETENTION_MS = 60 * 60 * 1000L
+
+    /**
+     * Percent gained per minute between the oldest and newest sample,
+     * or null when the samples cannot give a rate yet (fewer than 2
+     * samples, under 1% gained, or under 1 minute apart).
+     */
+    private fun rateFrom(samples: List<Pair<Long, Int>>): Float? {
+        if (samples.size < 2) return null
+        val oldest = samples.first()
+        val newest = samples.last()
+        val gain = newest.second - oldest.second
+        val elapsedMin = (newest.first - oldest.first) / 60_000f
+        if (gain < 1 || elapsedMin < 1f) return null
+        return gain / elapsedMin
+    }
 
     fun estimate(
         samples: List<Pair<Long, Int>>,
@@ -55,15 +84,12 @@ object ChargingEstimator {
         currentMa: Int?,
         voltageVolts: Float
     ): ChargingEstimate {
-        val window = samples.filter { it.first >= nowMs - WINDOW_MS }
-        if (window.size < 2) return ChargingEstimate.Calculating
-        val oldest = window.first()
-        val newest = window.last()
-        val gain = newest.second - oldest.second
-        val elapsedMin = (newest.first - oldest.first) / 60_000f
-        if (gain < 1 || elapsedMin < 1f) return ChargingEstimate.Calculating
-
-        val rate = gain / elapsedMin
+        // Slow charging: the 30-minute window may hold too few
+        // samples, so fall back to the full kept span (up to an hour)
+        // before giving up with "Calculating…".
+        val rate = rateFrom(samples.filter { it.first >= nowMs - WINDOW_MS })
+            ?: rateFrom(samples)
+            ?: return ChargingEstimate.Calculating
         val minutesToFull = ceil((100 - levelPercent) / rate).toInt().coerceAtLeast(1)
         val next = enabledThresholds.filter { it > levelPercent }.minOrNull()
         val minutesToNext = if (next != null && next < 100) {

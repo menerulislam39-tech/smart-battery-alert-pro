@@ -126,6 +126,17 @@ object AlarmManagerHelper {
     }
 
     /**
+     * Stops the ringing tone AND the foreground service together — the
+     * single "stop the alarm" action. Used by the alarm screen's
+     * "বন্ধ করো" button (and its unplug receiver), so the sound can
+     * never keep ringing after the screen is gone.
+     */
+    fun stopAlarmCompletely(context: Context) {
+        stopAlarm()
+        stopAlarmService(context)
+    }
+
+    /**
      * Repeats the 100% reminder every 5 minutes while the charger stays
      * plugged in. Uses setAndAllowWhileIdle (no exact-alarm permission
      * needed) — in Doze it may arrive a few minutes late, never early.

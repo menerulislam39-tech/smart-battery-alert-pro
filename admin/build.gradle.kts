@@ -6,6 +6,9 @@ plugins {
 
 android {
     namespace = "com.smartbattery.admin"
+    // SDK 35 ceiling: AGP 8.7.3 supports max API 35. SDK 36 needs
+    // AGP 8.13.2 + Gradle 8.14.8 (wrapper + CI workflow, out of scope
+    // for this part) — see root build.gradle.kts.
     compileSdk = 35
 
     defaultConfig {
