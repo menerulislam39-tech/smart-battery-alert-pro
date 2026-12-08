@@ -44,6 +44,15 @@ object AlarmManagerHelper {
         return audio.getStreamVolume(AudioManager.STREAM_ALARM).toFloat() / max
     }
 
+    /**
+     * Starts the alarm tone, looping, on the ALARM stream. The
+     * prepare runs on a background thread: setDataSource/prepare can
+     * throw (a user-picked tone file that was deleted, or its
+     * permission revoked) and prepare() blocks — on the main thread
+     * that was a crash in AlarmService.onStartCommand and an ANR
+     * risk. A broken tone falls back to the system default alarm;
+     * if even that fails, nothing plays (and nothing crashes).
+     */
     fun startAlarm(context: Context, toneUri: Uri) {
         stopAlarm()
         val mediaPlayer = MediaPlayer().apply {
@@ -53,24 +62,41 @@ object AlarmManagerHelper {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
             )
-            setDataSource(context, toneUri)
             isLooping = true
             setOnErrorListener { _, _, _ ->
                 stopAlarm()
                 true
             }
-            prepare()
         }
         player = mediaPlayer
-        mediaPlayer.start()
+        Thread {
+            val prepared = runCatching {
+                mediaPlayer.setDataSource(context, toneUri)
+                mediaPlayer.prepare()
+            }.isSuccess || runCatching {
+                mediaPlayer.reset()
+                mediaPlayer.setDataSource(
+                    context,
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                )
+                mediaPlayer.prepare()
+            }.isSuccess
+            if (prepared) {
+                runCatching { mediaPlayer.start() }
+            } else {
+                stopAlarm()
+            }
+        }.start()
     }
 
     fun stopAlarm() {
-        runCatching {
-            player?.stop()
-            player?.release()
-        }
+        val p = player
         player = null
+        if (p == null) return
+        // stop() and release() each get their own guard: if stop()
+        // throws, release() must still run or the player leaks.
+        runCatching { p.stop() }
+        runCatching { p.release() }
     }
 
     fun vibrateOnce(context: Context) {
@@ -102,10 +128,13 @@ object AlarmManagerHelper {
             .putExtra(AlarmService.EXTRA_TONE_URI, toneUriString)
             .putExtra(AlarmService.EXTRA_PERCENT, percent)
             .putExtra(AlarmService.EXTRA_MESSAGE, message)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+            .putExtra(AlarmService.EXTRA_STOP_ON_UNPLUG, true)
+        startServiceSafely(context, intent) {
+            // Background start refused (Android 12+): at least show the
+            // message as a high-priority notification.
+            NotificationHelper.showBatteryNotification(
+                context, "ব্যাটারি ${toBengaliDigits(percent)}%", message
+            )
         }
     }
 
@@ -120,12 +149,31 @@ object AlarmManagerHelper {
             .setAction(AlarmService.ACTION_START)
             .putExtra(AlarmService.EXTRA_TONE_URI, toneUriString)
             .putExtra(AlarmService.EXTRA_SHOW_FULLSCREEN, false)
+            .putExtra(AlarmService.EXTRA_STOP_ON_UNPLUG, false)
             .putExtra(AlarmService.EXTRA_TITLE, title)
             .putExtra(AlarmService.EXTRA_TEXT, text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
+        startServiceSafely(context, intent) {
+            NotificationHelper.showBatteryNotification(context, title, text)
+        }
+    }
+
+    /**
+     * Foreground-service start, guarded: Android 12+ throws
+     * ForegroundServiceStartNotAllowedException when the app starts
+     * one from the background (e.g. the phone locked overnight at
+     * 100%) — without this catch the alarm would crash instead of
+     * ringing, and the failure would only show up in a night-time
+     * test, never with the app open. [onRefused] runs instead.
+     */
+    private fun startServiceSafely(context: Context, intent: Intent, onRefused: () -> Unit) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        } catch (_: Exception) {
+            runCatching { onRefused() }
         }
     }
 
@@ -166,6 +214,19 @@ object AlarmManagerHelper {
         val pending = fullReminderPendingIntent(context)
         alarmManager.cancel(pending)
         pending.cancel()
+    }
+
+    /** True when a 100% reminder is already pending — so the
+        process-death recovery in the engine never resets the 5-minute
+        cadence by re-scheduling on every battery reading. */
+    fun isFullReminderScheduled(context: Context): Boolean {
+        val intent = Intent(context, BatteryAlertReceiver::class.java)
+            .setAction(BatteryAlertReceiver.ACTION_FULL_REMINDER)
+        val existing = PendingIntent.getBroadcast(
+            context, 0, intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        return existing != null
     }
 
     private fun fullReminderPendingIntent(context: Context): PendingIntent {

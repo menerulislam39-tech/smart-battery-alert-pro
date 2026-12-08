@@ -5,16 +5,16 @@ import android.media.RingtoneManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -43,6 +43,9 @@ import com.smartbattery.alert.OperatingMode
 import com.smartbattery.alert.ThresholdSetting
 import com.smartbattery.alert.UpdateDownloadState
 import com.smartbattery.alert.UpdateInfo
+import com.smartbattery.alert.ui.components.GreenButton
+import com.smartbattery.alert.ui.components.GreenOutlineButton
+import com.smartbattery.alert.ui.theme.ElectricGreen
 
 /** Bengali digits -> ASCII, lowercase, trimmed — so "৮৫%" and "85" match the same settings. */
 private fun normalizeQuery(query: String): String = buildString {
@@ -66,7 +69,7 @@ fun SettingsScreen(
     updateDownloadState: UpdateDownloadState,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
-    onBack: () -> Unit
+    onOpenSetup: () -> Unit
 ) {
     val context = LocalContext.current
     val tonePicker = rememberLauncherForActivityResult(
@@ -103,7 +106,7 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Settings", style = MaterialTheme.typography.titleLarge)
+        Text("সেটিংস", style = MaterialTheme.typography.titleLarge)
 
         OutlinedTextField(
             value = query,
@@ -121,23 +124,27 @@ fun SettingsScreen(
         }
 
         if (showMode) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Operating mode", style = MaterialTheme.typography.titleMedium)
+                    Text("চালার মোড", style = MaterialTheme.typography.titleMedium)
                     ModeRow(
-                        label = "Background OFF",
-                        description = "Completely manual. No automatic background checking.",
+                        label = "ব্যাকগ্রাউন্ড বন্ধ",
+                        description = "সম্পূর্ণ হাতে চালানো। ব্যাকগ্রাউন্ডে কোনো অটো চেক নেই।",
                         selected = settings.mode == OperatingMode.BACKGROUND_OFF,
                         onClick = { viewModel.setMode(OperatingMode.BACKGROUND_OFF) }
                     )
                     ModeRow(
                         label = "Smart Event Mode",
-                        description = "Automatic, event-driven monitoring with minimal battery use.",
+                        description = "অটো, ইভেন্ট-ভিত্তিক চেক — ব্যাটারি খুব কম খায়।",
                         selected = settings.mode == OperatingMode.SMART_EVENT,
                         onClick = { viewModel.setMode(OperatingMode.SMART_EVENT) }
                     )
                     SwitchRow(
-                        label = "Backup checking (15-min WorkManager)",
+                        label = "ব্যাকআপ চেক (১৫ মিনিট পর পর)",
                         checked = settings.backupChecking,
                         enabled = settings.mode == OperatingMode.SMART_EVENT,
                         onChange = { viewModel.setBackupChecking(it) }
@@ -163,11 +170,15 @@ fun SettingsScreen(
         }
 
         if (showAlarm) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Alarm", style = MaterialTheme.typography.titleMedium)
-                    SwitchRow("Alarm sound", settings.alarmSound, true) { viewModel.setAlarmSound(it) }
-                    SwitchRow("Vibration", settings.vibration, true) { viewModel.setVibration(it) }
+                    Text("অ্যালার্ম", style = MaterialTheme.typography.titleMedium)
+                    SwitchRow("অ্যালার্ম সাউন্ড", settings.alarmSound, true) { viewModel.setAlarmSound(it) }
+                    SwitchRow("ভাইব্রেশন", settings.vibration, true) { viewModel.setVibration(it) }
                     SwitchRow("বাংলায় ভয়েসে বলো", settings.voiceAnnounce, true) {
                         viewModel.setVoiceAnnounce(it)
                     }
@@ -184,7 +195,7 @@ fun SettingsScreen(
                         onClick = {
                             val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
                                 putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
-                                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Choose alarm tone")
+                                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "অ্যালার্মের টোন বাছো")
                                 putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
                                 putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                                 settings.alarmToneUri?.let {
@@ -194,10 +205,10 @@ fun SettingsScreen(
                             tonePicker.launch(intent)
                         },
                         modifier = Modifier.heightIn(min = 56.dp)
-                    ) { Text(if (settings.alarmToneUri == null) "Choose alarm tone (system default)" else "Change alarm tone") }
+                    ) { Text(if (settings.alarmToneUri == null) "অ্যালার্মের টোন বাছো (সিস্টেমের ডিফল্ট)" else "অ্যালার্মের টোন বদলাও") }
                     Text(
-                        "The alarm uses your phone's Alarm Volume exactly as set. " +
-                            "This app never raises, lowers or changes any volume.",
+                        "অ্যালার্ম ফোনের অ্যালার্ম ভলিউমেই বাজে — যেমন সেট করা আছে। " +
+                            "এই অ্যাপ কোনো ভলিউম বাড়ায় না, কমায় না, বদলায় না।",
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
@@ -205,12 +216,16 @@ fun SettingsScreen(
         }
 
         if (showThresholds) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Alert thresholds", style = MaterialTheme.typography.titleMedium)
+                    Text("অ্যালার্মের %", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Each threshold fires once per charging cycle. " +
-                            "Unplugging the charger — or dropping below the threshold — re-arms it.",
+                        "প্রতি % একবার চার্জের সাইকেলে বাজে। " +
+                            "চার্জার খুললে — বা % নিচে নামলে — আবার চালু হয়।",
                         style = MaterialTheme.typography.labelMedium
                     )
                     shownThresholds.forEach { threshold ->
@@ -226,7 +241,7 @@ fun SettingsScreen(
                             OutlinedTextField(
                                 value = customText,
                                 onValueChange = { customText = it.filter { c -> c.isDigit() }.take(3) },
-                                label = { Text("Custom %") },
+                                label = { Text("কাস্টম %") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f),
                                 singleLine = true
@@ -243,7 +258,7 @@ fun SettingsScreen(
                                     }
                                 },
                                 modifier = Modifier.heightIn(min = 56.dp)
-                            ) { Text("Save") }
+                            ) { Text("সেভ করো") }
                         }
                         if (customSaved != null) {
                             Text(customSaved!!, style = MaterialTheme.typography.labelMedium)
@@ -254,7 +269,11 @@ fun SettingsScreen(
         }
 
         if (showRepeat) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("১০০% রিমাইন্ডার", style = MaterialTheme.typography.titleMedium)
                     SwitchRow(
@@ -272,24 +291,28 @@ fun SettingsScreen(
         }
 
         if (showOverheat) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Overheat alert", style = MaterialTheme.typography.titleMedium)
+                    Text("গরম হলে সতর্কতা", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "ব্যাটারি ৪০°C-এর বেশি গরম হলে জানাবে। ৩৮°C-এর নিচে নামলে আবার চালু হবে।",
                         style = MaterialTheme.typography.labelMedium
                     )
                     val overheat = settings.overheat
-                    SwitchRow("Enabled", overheat.enabled, true) {
+                    SwitchRow("চালু", overheat.enabled, true) {
                         viewModel.setOverheat(overheat.copy(enabled = it))
                     }
-                    SwitchRow("Notification", overheat.notification, overheat.enabled) {
+                    SwitchRow("নোটিফিকেশন", overheat.notification, overheat.enabled) {
                         viewModel.setOverheat(overheat.copy(notification = it))
                     }
-                    SwitchRow("Alarm sound", overheat.alarm, overheat.enabled) {
+                    SwitchRow("অ্যালার্ম সাউন্ড", overheat.alarm, overheat.enabled) {
                         viewModel.setOverheat(overheat.copy(alarm = it))
                     }
-                    SwitchRow("Vibration", overheat.vibration, overheat.enabled) {
+                    SwitchRow("ভাইব্রেশন", overheat.vibration, overheat.enabled) {
                         viewModel.setOverheat(overheat.copy(vibration = it))
                     }
                 }
@@ -297,13 +320,17 @@ fun SettingsScreen(
         }
 
         if (showConnection) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Connection alerts", style = MaterialTheme.typography.titleMedium)
+                    Text("কানেকশন অ্যালার্ট", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Only in Smart Event Mode. WiFi alerts need the app's monitoring " +
-                            "running — if Android stops the app, the 15-minute backup check " +
-                            "may catch a WiFi change late.",
+                        "শুধু Smart Event Mode-এ। WiFi অ্যালার্টের জন্য অ্যাপের মনিটরিং " +
+                            "চালু থাকতে হয় — অ্যান্ড্রয়েড অ্যাপ বন্ধ করে দিলে ১৫ মিনিটের " +
+                            "ব্যাকআপ চেক WiFi বদল দেরিতে ধরতে পারে।",
                         style = MaterialTheme.typography.labelMedium
                     )
                     settings.connectionAlerts
@@ -322,7 +349,11 @@ fun SettingsScreen(
         }
 
         if (showUpdate) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("অ্যাপ আপডেট", style = MaterialTheme.typography.titleMedium)
                     Text(
@@ -372,15 +403,14 @@ fun SettingsScreen(
             }
         }
 
-        Button(
-            onClick = { viewModel.resetSettings() },
-            modifier = Modifier.heightIn(min = 56.dp)
-        ) { Text("Reset settings to defaults") }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = onBack,
-            modifier = Modifier.heightIn(min = 56.dp)
-        ) { Text("Back to dashboard") }
+        GreenOutlineButton(
+            text = "অ্যাডভান্সড সেটআপ",
+            onClick = onOpenSetup
+        )
+        GreenButton(
+            text = "সব সেটিংস আগের মতো করো",
+            onClick = { viewModel.resetSettings() }
+        )
     }
 }
 
@@ -400,7 +430,7 @@ private fun ModeRow(label: String, description: String, selected: Boolean, onCli
             enabled = !selected,
             modifier = Modifier.heightIn(min = 48.dp)
         ) {
-            Text(if (selected) "Active" else "Use")
+            Text(if (selected) "চালু আছে" else "ব্যবহার করো")
         }
     }
 }
@@ -423,14 +453,14 @@ private fun SwitchRow(label: String, checked: Boolean, enabled: Boolean, onChang
 private fun ThresholdEditor(threshold: ThresholdSetting, onChange: (ThresholdSetting) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Text("${threshold.percent}%", style = MaterialTheme.typography.titleMedium)
-        SwitchRow("Enabled", threshold.enabled, true) { onChange(threshold.copy(enabled = it)) }
-        SwitchRow("Notification", threshold.notification, threshold.enabled) {
+        SwitchRow("চালু", threshold.enabled, true) { onChange(threshold.copy(enabled = it)) }
+        SwitchRow("নোটিফিকেশন", threshold.notification, threshold.enabled) {
             onChange(threshold.copy(notification = it))
         }
-        SwitchRow("Alarm sound", threshold.alarm, threshold.enabled) {
+        SwitchRow("অ্যালার্ম সাউন্ড", threshold.alarm, threshold.enabled) {
             onChange(threshold.copy(alarm = it))
         }
-        SwitchRow("Vibration", threshold.vibration, threshold.enabled) {
+        SwitchRow("ভাইব্রেশন", threshold.vibration, threshold.enabled) {
             onChange(threshold.copy(vibration = it))
         }
     }
@@ -439,13 +469,13 @@ private fun ThresholdEditor(threshold: ThresholdSetting, onChange: (ThresholdSet
 /** Title + the Bengali message the alert actually shows, for one connection alert. */
 private fun connectionAlertLabel(id: String): Pair<String, String> = when (id) {
     ConnectionAlertSetting.CHARGER_CONNECTED ->
-        "Charger connected" to "চার্জার লাগানো হয়েছে"
+        "চার্জার লাগানো" to "চার্জার লাগানো হয়েছে"
     ConnectionAlertSetting.CHARGER_DISCONNECTED ->
-        "Charger disconnected" to "চার্জ বন্ধ হয়ে গেছে"
+        "চার্জার খোলা" to "চার্জ বন্ধ হয়ে গেছে"
     ConnectionAlertSetting.WIFI_DISCONNECTED ->
-        "WiFi disconnected" to "WiFi বন্ধ হয়ে গেছে"
+        "WiFi বন্ধ" to "WiFi বন্ধ হয়ে গেছে"
     ConnectionAlertSetting.WIFI_CONNECTED ->
-        "WiFi connected (internet available)" to "WiFi কানেক্ট হয়েছে — ইন্টারনেট পাওয়া গেছে"
+        "WiFi চালু" to "WiFi কানেক্ট হয়েছে — ইন্টারনেট পাওয়া গেছে"
     else -> id to ""
 }
 
@@ -455,14 +485,14 @@ private fun ConnectionAlertEditor(alert: ConnectionAlertSetting, onChange: (Conn
     Column(Modifier.fillMaxWidth()) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         Text("মেসেজ: $message", style = MaterialTheme.typography.labelMedium)
-        SwitchRow("Enabled", alert.enabled, true) { onChange(alert.copy(enabled = it)) }
-        SwitchRow("Notification", alert.notification, alert.enabled) {
+        SwitchRow("চালু", alert.enabled, true) { onChange(alert.copy(enabled = it)) }
+        SwitchRow("নোটিফিকেশন", alert.notification, alert.enabled) {
             onChange(alert.copy(notification = it))
         }
-        SwitchRow("Alarm sound", alert.alarm, alert.enabled) {
+        SwitchRow("অ্যালার্ম সাউন্ড", alert.alarm, alert.enabled) {
             onChange(alert.copy(alarm = it))
         }
-        SwitchRow("Vibration", alert.vibration, alert.enabled) {
+        SwitchRow("ভাইব্রেশন", alert.vibration, alert.enabled) {
             onChange(alert.copy(vibration = it))
         }
     }

@@ -23,8 +23,15 @@ object NotificationHelper {
         // re-creating it changes nothing. So delete the alarm channel once
         // if it does not have lock-screen visibility PUBLIC, then the
         // create below makes a fresh one with the right visibility.
-        if (manager.getNotificationChannel(CHANNEL_ALARM)?.lockscreenVisibility != Notification.VISIBILITY_PUBLIC) {
-            manager.deleteNotificationChannel(CHANNEL_ALARM)
+        // Remember the one-time fix: a user who deliberately hid the
+        // lock-screen content must not have their choice wiped on
+        // every launch.
+        val fixed = context.getSharedPreferences("sba_channels", Context.MODE_PRIVATE)
+        if (!fixed.getBoolean("alarm_visibility_fixed", false)) {
+            if (manager.getNotificationChannel(CHANNEL_ALARM)?.lockscreenVisibility != Notification.VISIBILITY_PUBLIC) {
+                manager.deleteNotificationChannel(CHANNEL_ALARM)
+            }
+            fixed.edit().putBoolean("alarm_visibility_fixed", true).apply()
         }
         manager.createNotificationChannel(
             NotificationChannel(

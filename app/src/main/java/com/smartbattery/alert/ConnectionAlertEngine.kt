@@ -57,6 +57,9 @@ object ConnectionAlertEngine {
         if (previous == null || previous == current) return
         if (settings.mode != OperatingMode.SMART_EVENT) return
         if (settings.appFullyStopped) return
+        // Admin kill switch: the live NetworkCallback path has no other
+        // gate, so WiFi alerts must check the cached remote state here.
+        if (repository.remoteDisabled.first()) return
         if (current) fireWifiConnected(appContext, settings) else fireWifiDisconnected(appContext, settings)
     }
 
@@ -99,7 +102,7 @@ object ConnectionAlertEngine {
         fire(context, settings, alert, "WiFi কানেক্ট হয়েছে", "ইন্টারনেট পাওয়া গেছে")
     }
 
-    private fun fire(
+    private suspend fun fire(
         context: Context,
         settings: AppSettings,
         alert: ConnectionAlertSetting,
@@ -111,6 +114,10 @@ object ConnectionAlertEngine {
         // fully stopped — this also covers the WiFi NetworkCallback
         // path (ConnectionMonitor), which has no other gate.
         if (settings.appFullyStopped) return
+        // Admin kill switch: charger alerts rely on the caller for
+        // this, so the gate lives here as well — no alert fires while
+        // the admin has the app off.
+        if (SettingsRepository(context.applicationContext).remoteDisabled.first()) return
         if (!alert.enabled) return
         if (alert.notification && NotificationHelper.hasPermission(context)) {
             NotificationHelper.showBatteryNotification(context, title, text)

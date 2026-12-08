@@ -57,10 +57,11 @@ object BatteryManagerHelper {
             plugged and BatteryManager.BATTERY_PLUGGED_WIRELESS != 0 -> ChargingType.WIRELESS
             else -> ChargingType.NONE
         }
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
         return BatteryInfo(
             levelPercent = percent,
-            isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                status == BatteryManager.BATTERY_STATUS_FULL,
+            isCharging = isCharging,
             isFull = status == BatteryManager.BATTERY_STATUS_FULL || percent >= 100,
             chargingType = chargingType,
             temperatureCelsius = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
@@ -68,7 +69,10 @@ object BatteryManagerHelper {
             voltageVolts = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, Int.MIN_VALUE)
                 .takeIf { it != Int.MIN_VALUE }?.div(1000f) ?: Float.NaN,
             health = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN),
-            chargingCurrentMa = chargingCurrentMa(context)
+            // The current is only a charging current while charging:
+            // while discharging the same property is the discharge
+            // current, which must never be shown as "charging current".
+            chargingCurrentMa = if (isCharging) chargingCurrentMa(context) else null
         )
     }
 
@@ -90,7 +94,18 @@ object BatteryManagerHelper {
     fun chargingTypeLabel(type: ChargingType): String = when (type) {
         ChargingType.AC -> "AC"
         ChargingType.USB -> "USB"
-        ChargingType.WIRELESS -> "Wireless"
+        ChargingType.WIRELESS -> "ওয়্যারলেস"
         ChargingType.NONE -> "—"
+    }
+
+    /** Battery health in Bengali, for the dashboard stat card. */
+    fun healthLabel(health: Int): String = when (health) {
+        BatteryManager.BATTERY_HEALTH_GOOD -> "ভালো"
+        BatteryManager.BATTERY_HEALTH_OVERHEAT -> "গরম"
+        BatteryManager.BATTERY_HEALTH_DEAD -> "নষ্ট"
+        BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "ভোল্টেজ বেশি"
+        BatteryManager.BATTERY_HEALTH_COLD -> "ঠান্ডা"
+        BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "ত্রুটি"
+        else -> "—"
     }
 }

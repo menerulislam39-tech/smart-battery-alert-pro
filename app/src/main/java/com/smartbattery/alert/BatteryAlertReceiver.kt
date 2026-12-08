@@ -48,8 +48,11 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                     return@launch
                 }
                 // Remote kill switch, cached: already known to be off =
-                // no network refresh needed, no action at all.
+                // no network refresh needed, no action at all — and a
+                // ringing alarm stops right away, not just future fires.
                 if (repository.remoteDisabled.first()) {
+                    AlarmManagerHelper.stopAlarm()
+                    AlarmManagerHelper.stopAlarmService(context.applicationContext)
                     AlarmManagerHelper.cancelFullReminder(context.applicationContext)
                     return@launch
                 }
@@ -87,7 +90,14 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                         }
                     }
                     Intent.ACTION_BOOT_COMPLETED -> {
-                        repository.clearFired()
+                        // A reboot is not an unplug: only re-arm when the
+                        // phone is actually not charging any more, so a
+                        // threshold that fired before the reboot does not
+                        // ring again in the same charging cycle.
+                        val bootInfo = BatteryManagerHelper.readCurrent(context.applicationContext)
+                        if (bootInfo == null || !bootInfo.isCharging) {
+                            repository.clearFired()
+                        }
                         BatteryAlertEngine.scheduleBackupWork(context.applicationContext, settings)
                         // Still full and plugged in after a reboot: the
                         // reminder chain was lost with the reboot, restart it.
@@ -128,23 +138,40 @@ class BatteryAlertReceiver : BroadcastReceiver() {
                             settings.mode == OperatingMode.SMART_EVENT &&
                             settings.repeatFullReminder && t100?.enabled == true
                         ) {
+                            var anyChannel = false
                             if (t100.notification && NotificationHelper.hasPermission(context.applicationContext)) {
                                 NotificationHelper.showBatteryNotification(
                                     context.applicationContext,
                                     "এখনো চার্জে আছে",
                                     "ব্যাটারি ১০০% — চার্জার খুলে ফেলো"
                                 )
+                                anyChannel = true
                             }
                             if (t100.vibration && settings.vibration) {
                                 AlarmManagerHelper.vibrateOnce(context.applicationContext)
+                                anyChannel = true
                             }
                             if (t100.alarm && settings.alarmSound) {
                                 AlarmManagerHelper.startAlarmService(
                                     context.applicationContext, settings.alarmToneUri, 100,
                                     "ব্যাটারি ১০০% — চার্জার খুলে ফেলো"
                                 )
+                                anyChannel = true
                             }
-                            AlarmManagerHelper.scheduleFullReminder(context.applicationContext)
+                            if (settings.voiceAnnounce) {
+                                VoiceAnnouncer.speak(
+                                    context.applicationContext,
+                                    "ব্যাটারি ১০০ শতাংশ হয়েছে — চার্জ থেকে খুলো"
+                                )
+                                anyChannel = true
+                            }
+                            // No channel on at all (everything switched
+                            // off, or no notification permission): stop
+                            // the chain instead of waking the phone
+                            // every 5 minutes all night for nothing.
+                            if (anyChannel) {
+                                AlarmManagerHelper.scheduleFullReminder(context.applicationContext)
+                            }
                         }
                     }
                 }

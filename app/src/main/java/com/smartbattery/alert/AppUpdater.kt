@@ -57,7 +57,7 @@ object AppUpdater {
 
     const val VERSION_URL = "https://menarul.cc.cd/battery-update/version.json"
 
-    /** The installed versionCode (1 for every build so far). */
+    /** The installed versionCode. */
     fun installedVersionCode(context: Context): Long {
         val info = readPackageInfo(context) ?: return 0
         return PackageInfoCompat.getLongVersionCode(info)
@@ -89,7 +89,7 @@ object AppUpdater {
             val json = JSONObject(text)
             UpdateInfo(
                 versionCode = json.getLong("versionCode"),
-                versionName = json.optString("versionName", ""),
+                versionName = json.optString("versionName", "").ifBlank { "নতুন ভার্সন" },
                 apkUrl = json.getString("apkUrl"),
                 notes = json.optString("notes", "")
             )
@@ -101,8 +101,17 @@ object AppUpdater {
     /**
      * Downloads the APK to the app's private Download folder.
      * Returns the file, or null on any error.
+     *
+     * Integrity, checked before the file is ever offered for install:
+     * the URL must be https (an http feed could be swapped
+     * mid-download), the size must match Content-Length when the
+     * server sends one (a half-downloaded file used to pass the old
+     * "length > 0" check and die in the installer with an
+     * un-explainable "parse error"), and the file must actually parse
+     * as an APK of THIS app.
      */
     suspend fun downloadApk(context: Context, apkUrl: String): File? = withContext(Dispatchers.IO) {
+        if (!apkUrl.startsWith("https://")) return@withContext null
         runCatching {
             val targetDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 ?: context.filesDir
@@ -112,18 +121,31 @@ object AppUpdater {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "SmartBatteryAlertPro/${installedVersionName(context)}")
             }
             try {
                 if (connection.responseCode !in 200..299) return@runCatching null
+                val expectedLength = connection.contentLengthLong
                 connection.inputStream.use { input ->
                     FileOutputStream(outFile).use { output ->
                         input.copyTo(output)
                     }
                 }
+                if (expectedLength > 0 && outFile.length() != expectedLength) {
+                    outFile.delete()
+                    return@runCatching null
+                }
             } finally {
                 connection.disconnect()
             }
             if (!outFile.exists() || outFile.length() <= 0) return@runCatching null
+            val pkg = runCatching {
+                context.packageManager.getPackageArchiveInfo(outFile.path, 0)
+            }.getOrNull()
+            if (pkg?.packageName != context.packageName) {
+                outFile.delete()
+                return@runCatching null
+            }
             outFile
         }.getOrNull()
     }
@@ -158,18 +180,25 @@ object AppUpdater {
         }
     }
 
-    /** Opens the system install prompt for a downloaded APK. */
-    fun installApk(context: Context, apkFile: File) {
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(intent)
+    /** Opens the system install prompt for a downloaded APK.
+     * Returns false when the install switch is off or no installer
+     * handles the file — the caller shows the failure instead of
+     * crashing on the startActivity. */
+    fun installApk(context: Context, apkFile: File): Boolean {
+        if (!canInstallUnknown(context)) return false
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     private fun httpGet(urlString: String): String {
@@ -178,6 +207,7 @@ object AppUpdater {
             readTimeout = 8_000
             instanceFollowRedirects = true
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "SmartBatteryAlertPro")
         }
         try {
             val code = connection.responseCode

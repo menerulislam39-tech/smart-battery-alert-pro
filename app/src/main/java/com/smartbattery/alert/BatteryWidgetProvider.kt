@@ -35,13 +35,17 @@ class BatteryWidgetProvider : AppWidgetProvider() {
 
         private fun updateOne(context: Context, manager: AppWidgetManager, id: Int, info: BatteryInfo?) {
             val views = RemoteViews(context.packageName, R.layout.widget_battery)
-            val percentText = if (info != null && info.levelPercent >= 0) "${info.levelPercent}%" else "—"
+            val percentText = if (info != null && info.levelPercent >= 0) {
+                "${toBengaliDigits(info.levelPercent)}%"
+            } else {
+                "—"
+            }
             views.setTextViewText(R.id.widget_percent, percentText)
             val status = when {
                 info == null -> "—"
-                info.isFull -> "Full"
-                info.isCharging -> "Charging"
-                else -> "Discharging"
+                info.isFull -> "সম্পূর্ণ"
+                info.isCharging -> "চার্জ হচ্ছে"
+                else -> "চার্জ কমছে"
             }
             views.setTextViewText(R.id.widget_status, status)
             val intent = Intent(context, MainActivity::class.java)

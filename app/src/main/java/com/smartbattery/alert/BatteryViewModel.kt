@@ -108,8 +108,18 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     val remoteStatus: StateFlow<RemoteStatus?> = _remoteStatus
 
     /** Update version the user dismissed — the live stream must not
-        pop the same banner up again after every reconnect. */
+        pop the same banner up again after every reconnect. Persisted
+        in DataStore (not just memory): a restart or an offline check
+        must not bring a dismissed banner back. */
     private var dismissedUpdateCode: Long? = null
+
+    /** True once DataStore has delivered the real settings. Until
+        then the StateFlow holds AppSettings.defaults() — SMART_EVENT
+        with "fully stopped = false" — and a battery reading arriving
+        in that window could fire an alarm the user actually turned
+        off. The battery receiver and the live stream wait for this. */
+    private val _settingsLoaded = MutableStateFlow(false)
+    val settingsLoaded: StateFlow<Boolean> = _settingsLoaded
 
     /** Live Firebase stream job: only while the main screen is open. */
     @Volatile
@@ -133,15 +143,20 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         first. Stopped by [stopLiveStream] when the screen closes.
         Also starts the alarm-state poll, so a real (engine-driven)
         alarm enables the Dashboard "Stop Alarm" button within a
-        second of starting to ring. */
+        second of starting to ring.
+        Waits for the real settings first: on a cold start the
+        defaults would say "fully stopped = false" even when the user
+        actually stopped the app. */
     fun startLiveStream() {
         stopLiveStream()
-        // Fully-stopped app must not open the stream (or the alarm
-        // poll) when the screen comes back — the toggle handler
-        // restarts it explicitly when re-enabled.
-        if (settings.value.appFullyStopped) return
-        startAlarmPoll()
         streamJob = viewModelScope.launch(Dispatchers.IO) {
+            repository.settings.first()
+            _settingsLoaded.value = true
+            // Fully-stopped app must not open the stream (or the alarm
+            // poll) when the screen comes back — the toggle handler
+            // restarts it explicitly when re-enabled.
+            if (settings.value.appFullyStopped) return@launch
+            startAlarmPoll()
             FirebaseControl.streamControl(
                 onStatus = { status ->
                     _remoteStatus.value = status
@@ -194,9 +209,12 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         banner can still show after a restart without internet. */
     private fun applyRemoteUpdate(remote: UpdateInfo) {
         val installed = AppUpdater.installedVersionCode(getApplication())
-        if (remote.versionCode > installed &&
-            remote.versionCode != dismissedUpdateCode
-        ) {
+        if (remote.versionCode <= installed) return
+        if (remote.versionCode == dismissedUpdateCode) return
+        viewModelScope.launch {
+            // The persisted dismissal wins over the in-memory one
+            // (a restart clears the memory, not the store).
+            if (remote.versionCode == repository.dismissedUpdateCode.first()) return@launch
             _updateAvailable.value = remote
         }
         viewModelScope.launch { repository.setRemoteUpdate(remote) }
@@ -232,11 +250,17 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 val info = BatteryManagerHelper.fromIntent(intent, context.applicationContext)
                 _battery.value = info
                 updateEstimate(info)
-                BatteryAlertEngine.handleReading(context.applicationContext, info)
-                BatteryWidgetProvider.updateAll(context.applicationContext, info)
-                viewModelScope.launch {
-                    ChargeSessionTracker.onReading(context.applicationContext, info)
+                // The display updates right away, but firing and
+                // history wait for the real settings: before DataStore
+                // loads, settings.value is only the defaults, and a
+                // stopped/BACKGROUND_OFF app must not fire or record.
+                if (settingsLoaded.value) {
+                    BatteryAlertEngine.handleReading(context.applicationContext, info)
+                    viewModelScope.launch {
+                        ChargeSessionTracker.onReading(context.applicationContext, info)
+                    }
                 }
+                BatteryWidgetProvider.updateAll(context.applicationContext, info)
             }
         }
     }
@@ -246,6 +270,12 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         application.applicationContext.registerReceiver(batteryReceiver, filter)
         refreshNow()
         NotificationHelper.createChannels(application.applicationContext)
+        // "Loaded" flips on the first real DataStore emission — the
+        // StateFlow's initial defaults must never count as loaded.
+        viewModelScope.launch {
+            repository.settings.first()
+            _settingsLoaded.value = true
+        }
         // Auto-check for an app update once per launch (silent when
         // offline or up to date — no tracking, just one version.json GET).
         checkForUpdate(manual = false)
@@ -354,7 +384,9 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
             if (mode == OperatingMode.BACKGROUND_OFF) {
                 BatteryAlertEngine.cancelBackupWork(context)
             } else {
-                BatteryAlertEngine.scheduleBackupWork(context, settings.value)
+                // Use the new mode directly: settings.value is still
+                // the old mode until DataStore re-emits.
+                BatteryAlertEngine.scheduleBackupWork(context, settings.value.copy(mode = mode))
             }
         }
     }
@@ -364,7 +396,10 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
             repository.setBackupChecking(enabled)
             val context = getApplication<Application>().applicationContext
             if (enabled && settings.value.mode == OperatingMode.SMART_EVENT) {
-                BatteryAlertEngine.scheduleBackupWork(context, settings.value)
+                BatteryAlertEngine.scheduleBackupWork(
+                    context,
+                    settings.value.copy(backupChecking = enabled)
+                )
             } else {
                 BatteryAlertEngine.cancelBackupWork(context)
             }
@@ -482,10 +517,15 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 UpdateCheckResult.CheckFailed -> {
                     // Offline: fall back to the last update the live
                     // stream or the backup worker cached (at most
-                    // 15 minutes old), so the banner still shows.
+                    // 15 minutes old), so the banner still shows —
+                    // unless the user already dismissed this version.
                     val cached = repository.remoteUpdate.first()
                     val installed = AppUpdater.installedVersionCode(getApplication())
-                    if (cached != null && cached.versionCode > installed) {
+                    val dismissed = dismissedUpdateCode
+                        ?: repository.dismissedUpdateCode.first()
+                    if (cached != null && cached.versionCode > installed &&
+                        cached.versionCode != dismissed
+                    ) {
                         _updateAvailable.value = cached
                         _updateCheckStatus.value = "নতুন ভার্সন পাওয়া গেছে: ${cached.versionName}"
                     } else {
@@ -497,8 +537,10 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissUpdate() {
-        dismissedUpdateCode = _updateAvailable.value?.versionCode
+        val code = _updateAvailable.value?.versionCode
+        dismissedUpdateCode = code
         _updateAvailable.value = null
+        viewModelScope.launch { repository.setDismissedUpdateCode(code) }
     }
 
     /** Downloads the available update and opens the system install prompt. */
@@ -520,7 +562,8 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             _updateDownloadState.value = UpdateDownloadState.Idle
-            runCatching { AppUpdater.installApk(context, file) }.onFailure {
+            val opened = runCatching { AppUpdater.installApk(context, file) }.getOrDefault(false)
+            if (!opened) {
                 _updateDownloadState.value =
                     UpdateDownloadState.Failed("ইনস্টল খোলা যায়নি")
             }
@@ -532,8 +575,8 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
         if (!NotificationHelper.hasPermission(context)) return
         NotificationHelper.showBatteryNotification(
             context,
-            "Test notification",
-            "Battery alerts are working · ${battery.value.levelPercent}%"
+            "টেস্ট নোটিফিকেশন",
+            "ব্যাটারি অ্যালার্ট কাজ করছে · ${toBengaliDigits(battery.value.levelPercent)}%"
         )
     }
 
@@ -552,6 +595,16 @@ class BatteryViewModel(application: Application) : AndroidViewModel(application)
 
     fun resetSettings() {
         viewModelScope.launch {
+            // Resetting must also stop everything that is running right
+            // now — a ringing alarm, the 5-minute reminder, the WiFi
+            // monitor, and the live stream — not just cancel the
+            // backup work. (The stored settings themselves are reset
+            // selectively in the repository: history, session, remote
+            // cache, and setup flag survive.)
+            stopAlarm()
+            AlarmManagerHelper.cancelFullReminder(getApplication())
+            ConnectionMonitor.unregister(getApplication())
+            stopLiveStream()
             repository.resetToDefaults()
             BatteryAlertEngine.cancelBackupWork(getApplication())
         }

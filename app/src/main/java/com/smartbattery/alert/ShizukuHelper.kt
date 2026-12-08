@@ -1,15 +1,20 @@
 package com.smartbattery.alert
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.IBinder
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Shizuku / root — the optional advanced step in the Setup checklist.
@@ -35,10 +40,11 @@ import java.util.concurrent.TimeUnit
  * artifacts, `ShizukuProvider` in the manifest, `moe.shizuku
  * .privileged.api` in <queries>. minSdk is 26, so the 13.1.0
  * desugaring requirement (min API 23 only) does not apply.
- * `Shizuku.newProcess` is deprecated since 13.1.1 (the README says
- * to prefer UserService), but it still works in 13.1.5 and a
- * UserService would be a far bigger change for a single one-line
- * command — so it is used here with @Suppress("DEPRECATION").
+ * Shell commands run through the official UserService path
+ * (Shizuku.bindUserService + ShellUserService): Shizuku.newProcess
+ * is private in 13.1.5 — "Prepare to remove Shizuku#newProcess,
+ * developers should have to use UserService instead" (official
+ * changelog) — so newProcess is not used anywhere.
  */
 object ShizukuHelper {
 
@@ -193,25 +199,69 @@ object ShizukuHelper {
         withContext(Dispatchers.IO) {
             val pkg = context.packageName
             val command = arrayOf("cmd", "deviceidle", "whitelist", "+$pkg")
+            // Root is tested only once: if the user already denied it
+            // (lastRootAccess == false), testRootAccess() would pop the
+            // Magisk prompt again on every tap — so a denial is never
+            // re-tested here. Shizuku is tried first; root only when
+            // it is already known-good or never tested yet.
             val ran = when {
-                shizukuState(context) == ShizukuState.GRANTED -> runViaShizuku(command)
-                lastRootAccess == true || testRootAccess() -> runViaSu(command)
+                shizukuState(context) == ShizukuState.GRANTED -> runViaShizuku(context, command)
+                lastRootAccess == true -> runViaSu(command)
+                lastRootAccess == null && rootPresence() == RootState.PRESENT && testRootAccess() ->
+                    runViaSu(command)
                 else -> false
             }
             if (!ran) return@withContext false
             PermissionChecker.isIgnoringBatteryOptimizations(context)
         }
 
-    @Suppress("DEPRECATION")
-    private fun runViaShizuku(command: Array<String>): Boolean {
+    /**
+     * Runs one shell command through the Shizuku UserService
+     * (ShellUserService, bound with daemon(false) so it stops when
+     * the app process dies). The bind is asynchronous, so the
+     * ServiceConnection hands the binder over through a latch with
+     * the same 10-second cap as every other command here; the service
+     * is unbound again right after the single call, whatever the
+     * outcome. Any failure returns false — the caller falls back to
+     * root, then to the system battery page. Never throws.
+     */
+    private fun runViaShizuku(context: Context, command: Array<String>): Boolean {
+        if (shizukuState(context) != ShizukuState.GRANTED) return false
         return try {
-            val process = Shizuku.newProcess(command, null, null)
-            val finished = process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
+            val args = Shizuku.UserServiceArgs(
+                ComponentName(context.packageName, ShellUserService::class.java.name)
+            )
+                .daemon(false)
+                .processNameSuffix("shellService")
+                .tag("SbaShellService")
+                .version(1)
+                .debuggable(false)
+            val latch = CountDownLatch(1)
+            val binderRef = AtomicReference<IBinder?>(null)
+            val connection = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                    binderRef.set(binder)
+                    latch.countDown()
+                }
+
+                override fun onServiceDisconnected(name: ComponentName) {
+                    binderRef.set(null)
+                }
+            }
+            Shizuku.bindUserService(args, connection)
+            val connected = latch.await(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            val binder = binderRef.get()
+            if (!connected || binder == null) {
+                runCatching { Shizuku.unbindUserService(args, connection, true) }
                 return false
             }
-            process.exitValue() == 0
+            val ok = try {
+                IShellService.Stub.asInterface(binder).runCommand(command) == 0
+            } catch (_: Exception) {
+                false
+            }
+            runCatching { Shizuku.unbindUserService(args, connection, true) }
+            ok
         } catch (_: Exception) {
             false
         }

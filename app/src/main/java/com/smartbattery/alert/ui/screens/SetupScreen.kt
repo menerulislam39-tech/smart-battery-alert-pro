@@ -6,14 +6,10 @@ import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -23,11 +19,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.smartbattery.alert.PermissionChecker
 import com.smartbattery.alert.ShizukuHelper
+import com.smartbattery.alert.ui.components.GlowCard
+import com.smartbattery.alert.ui.components.GreenButton
+import com.smartbattery.alert.ui.components.GreenOutlineButton
+import com.smartbattery.alert.ui.components.ShieldCheckIcon
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 
@@ -102,13 +103,13 @@ fun SetupScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Advanced Setup", style = MaterialTheme.typography.titleLarge)
+        ShieldCheckIcon(modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text("পারমিশন সেটআপ", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Smart Event Mode listens for system battery events instead of " +
-                "polling, so it uses almost no battery and never stays running " +
-                "in the background. But Android may still restrict background " +
-                "work — especially Xiaomi HyperOS / MIUI and Samsung. These steps " +
-                "make delivery as reliable as Android allows.",
+            "Smart Event Mode ব্যাটারি ইভেন্ট শুনে চলে — পোলিং করে না, তাই " +
+                "চার্জ প্রায় খায় না আর ব্যাকগ্রাউন্ডে চালু থাকে না। কিন্তু " +
+                "অ্যান্ড্রয়েড (বিশেষ করে HyperOS / MIUI) ব্যাকগ্রাউন্ড কাজ " +
+                "আটকাতে পারে — এই ধাপগুলো অ্যালার্ম ঠিক সময়ে বাজতে দেয়।",
             style = MaterialTheme.typography.bodyMedium
         )
         Text("অনুমতি চেকলিস্ট", style = MaterialTheme.typography.titleMedium)
@@ -233,12 +234,7 @@ fun SetupScreen(
                 "না, কিছু ইনস্টল করা হয় না।",
             style = MaterialTheme.typography.labelMedium
         )
-        Button(
-            onClick = onDone,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-        ) { Text("ড্যাশবোর্ডে যাও") }
+        GreenButton(text = "ড্যাশবোর্ডে যাও", onClick = onDone)
     }
 }
 
@@ -311,7 +307,7 @@ private fun ShizukuStep(
         ShizukuHelper.RootState.NOT_FOUND -> "রুট: নেই"
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    GlowCard {
         Text("৬. Shizuku / রুট (ঐচ্ছিক — উন্নত)", style = MaterialTheme.typography.titleMedium)
         Text(
             "Shizuku চালু থাকলে বা রুট থাকলে অ্যাপ নিজে ব্যাটারি ছাড় " +
@@ -337,30 +333,26 @@ private fun ShizukuStep(
         val root = privState?.root
         // Shizuku installed but not allowed yet → ask for it.
         if (shizuku == ShizukuHelper.ShizukuState.NO_PERMISSION && !privBusy) {
-            OutlinedButton(
+            GreenOutlineButton(
+                text = "Shizuku অনুমতি চাও",
                 onClick = {
                     if (!ShizukuHelper.requestShizukuPermission()) {
                         privNote = "Shizuku চালু নেই — Shizuku অ্যাপ খুলে Start করো"
                         refreshPriv()
                     }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) { Text("Shizuku অনুমতি চাও") }
+                }
+            )
         }
         // Shizuku installed but its server is not running → open it.
         if (shizuku == ShizukuHelper.ShizukuState.NOT_RUNNING && !privBusy) {
-            OutlinedButton(
+            GreenOutlineButton(
+                text = "Shizuku অ্যাপ খুলো",
                 onClick = {
                     if (!ShizukuHelper.openShizukuApp(context)) {
                         privNote = "Shizuku অ্যাপ খুলছে না — নিজে খুলে Start করো"
                     }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) { Text("Shizuku অ্যাপ খুলো") }
+                }
+            )
             Text(
                 "Shizuku অ্যাপে Start চাপো (ওয়্যারলেস ডিবাগিং বা রুট দিয়ে), তারপর এখানে ফিরে এসো।",
                 style = MaterialTheme.typography.bodyMedium
@@ -369,7 +361,8 @@ private fun ShizukuStep(
         // su binary exists but access untested → test it (may pop the
         // Magisk prompt — only on this tap, never on its own).
         if (root == ShizukuHelper.RootState.PRESENT && !privBusy) {
-            OutlinedButton(
+            GreenOutlineButton(
+                text = "রুট পরীক্ষা করো",
                 onClick = {
                     scope.launch {
                         privBusy = true
@@ -382,11 +375,8 @@ private fun ShizukuStep(
                         privState = ShizukuHelper.snapshot(context)
                         privBusy = false
                     }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) { Text("রুট পরীক্ষা করো") }
+                }
+            )
         }
         // Privilege available → the one-tap auto grant.
         val canAuto = shizuku == ShizukuHelper.ShizukuState.GRANTED ||
@@ -399,7 +389,8 @@ private fun ShizukuStep(
                     color = MaterialTheme.colorScheme.primary
                 )
             } else {
-                OutlinedButton(
+                GreenButton(
+                    text = "অটো ছাড় দাও",
                     onClick = {
                         scope.launch {
                             privBusy = true
@@ -413,23 +404,18 @@ private fun ShizukuStep(
                             privState = ShizukuHelper.snapshot(context)
                             privBusy = false
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                ) { Text("অটো ছাড় দাও") }
+                    }
+                )
             }
         }
         // Neither Shizuku nor root → offer to install Shizuku.
         if (shizuku == ShizukuHelper.ShizukuState.NOT_INSTALLED &&
             root == ShizukuHelper.RootState.NOT_FOUND && !privBusy
         ) {
-            OutlinedButton(
-                onClick = { ShizukuHelper.openShizukuPlayStore(context) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) { Text("Shizuku ইনস্টল করো") }
+            GreenOutlineButton(
+                text = "Shizuku ইনস্টল করো",
+                onClick = { ShizukuHelper.openShizukuPlayStore(context) }
+            )
         }
     }
 }
@@ -464,7 +450,7 @@ private fun PermissionChecklistItem(
     onExtraClick: (() -> Unit)? = null
 ) {
     var attempted by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    GlowCard {
         Text(title, style = MaterialTheme.typography.titleMedium)
         if (isNext && !granted && !notNeeded) {
             Text(
@@ -500,38 +486,25 @@ private fun PermissionChecklistItem(
             )
         }
         if (button != null && !granted && !notNeeded) {
-            OutlinedButton(
-                onClick = { attempted = true; onClick() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) {
-                Text(if (attempted) "আবার চেষ্টা করো" else button)
-            }
+            GreenOutlineButton(
+                text = if (attempted) "আবার চেষ্টা করো" else button,
+                onClick = { attempted = true; onClick() }
+            )
         }
         if (extraButton != null && onExtraClick != null && !granted && !notNeeded) {
-            OutlinedButton(
-                onClick = { attempted = true; onExtraClick() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-            ) {
-                Text(extraButton)
-            }
+            GreenOutlineButton(
+                text = extraButton,
+                onClick = { attempted = true; onExtraClick() }
+            )
         }
     }
 }
 
 @Composable
 private fun SetupStep(title: String, body: String, button: String, onClick: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    GlowCard {
         Text(title, style = MaterialTheme.typography.titleMedium)
         Text(body, style = MaterialTheme.typography.bodyMedium)
-        OutlinedButton(
-            onClick = onClick,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp)
-        ) { Text(button) }
+        GreenOutlineButton(text = button, onClick = onClick)
     }
 }

@@ -40,6 +40,9 @@ object ChargeSessionTracker {
      * receiver (power connect/disconnect).
      */
     suspend fun onReading(context: Context, info: BatteryInfo) {
+        // An unknown reading (-1%) must never open or close a session
+        // — the history would get a "-1%" session.
+        if (info.levelPercent < 0) return
         val appContext = context.applicationContext
         val repository = SettingsRepository(appContext)
         if (lastCharging == null) {

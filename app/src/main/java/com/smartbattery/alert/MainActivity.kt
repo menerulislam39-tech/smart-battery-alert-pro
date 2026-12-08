@@ -1,17 +1,26 @@
 package com.smartbattery.alert
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,18 +29,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
+import com.smartbattery.alert.ui.components.NavGlyph
+import com.smartbattery.alert.ui.components.NavKind
 import com.smartbattery.alert.ui.screens.DashboardScreen
 import com.smartbattery.alert.ui.screens.DisabledScreen
 import com.smartbattery.alert.ui.screens.GuideScreen
 import com.smartbattery.alert.ui.screens.HistoryScreen
 import com.smartbattery.alert.ui.screens.SettingsScreen
 import com.smartbattery.alert.ui.screens.SetupScreen
+import com.smartbattery.alert.ui.theme.ElectricGreen
 import com.smartbattery.alert.ui.theme.SmartBatteryAlertProTheme
 
 private enum class Screen { DASHBOARD, SETTINGS, SETUP, GUIDE, HISTORY }
@@ -42,10 +54,11 @@ class MainActivity : ComponentActivity() {
 
     /**
      * True only when the notification request was started from the Setup
-     * checklist's "অনুমতি দাও" button — not from the automatic request
-     * in onCreate. The launcher callback uses it to decide whether a
-     * permanently-denied permission should open the system settings
-     * page (a launch-time denial must never yank the user there).
+     * checklist's "অনুমতি দাও" button. There is no automatic request
+     * on launch any more (code 7) — a launch-time denial used to yank
+     * the user to the system settings page. The launcher callback uses
+     * this flag to decide whether a permanently-denied permission
+     * should open the system settings page.
      */
     private var notificationRequestFromSetup = false
 
@@ -70,7 +83,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestNotificationPermissionIfNeeded()
+        // No automatic notification request on launch any more (code 7):
+        // the Setup checklist asks for it with its own button, and a
+        // launch-time denial used to yank the user to the system
+        // settings page.
         // Live Firebase stream (SSE): while this screen is open, an
         // admin change to the kill switch or the update arrives at
         // once — no reopening, no polling. repeatOnLifecycle cancels
@@ -129,15 +145,33 @@ class MainActivity : ComponentActivity() {
                         !batteryOptimizationExempt ||
                         !overlayGranted ||
                         (fullScreenNeeded && !fullScreenIntentAllowed)
-                    LaunchedEffect(setupDone) {
+                    LaunchedEffect(setupDone, permissionsMissing) {
                         val done = setupDone ?: return@LaunchedEffect
                         if (screen == null) {
                             screen = if (!done || permissionsMissing) Screen.SETUP else Screen.DASHBOARD
+                        } else if (screen == Screen.DASHBOARD && permissionsMissing) {
+                            // A permission was revoked while the app was
+                            // open on the dashboard: go back to Setup
+                            // instead of leaving the dashboard with a
+                            // broken alarm path. (From other screens the
+                            // user stays put; the nav brings them back.)
+                            screen = Screen.SETUP
                         }
                     }
                     // Admin kill switch: while off, the whole app is
                     // replaced by the "অ্যাপটি বন্ধ আছে" screen.
                     val remoteDisabled = remoteStatus?.enabled == false
+                    // Bottom nav (Home / History / Guide / Settings)
+                    // shows on the main screens only — not on Setup
+                    // (first-launch checklist) or the disabled screen.
+                    val showBottomNav = !remoteDisabled && screen != null &&
+                        screen != Screen.SETUP
+                    Column(Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
                     if (remoteDisabled) {
                         DisabledScreen(
                             message = remoteStatus?.message.orEmpty(),
@@ -174,10 +208,6 @@ class MainActivity : ComponentActivity() {
                             viewModel = viewModel,
                             updateAvailable = updateAvailable,
                             updateDownloadState = updateDownloadState,
-                            onOpenSettings = { screen = Screen.SETTINGS },
-                            onOpenSetup = { screen = Screen.SETUP },
-                            onOpenGuide = { screen = Screen.GUIDE },
-                            onOpenHistory = { screen = Screen.HISTORY },
                             onDownloadUpdate = { viewModel.downloadAndInstallUpdate() },
                             onDismissUpdate = { viewModel.dismissUpdate() }
                         )
@@ -189,16 +219,23 @@ class MainActivity : ComponentActivity() {
                             updateDownloadState = updateDownloadState,
                             onCheckUpdate = { viewModel.checkForUpdate(manual = true) },
                             onDownloadUpdate = { viewModel.downloadAndInstallUpdate() },
-                            onBack = { screen = Screen.DASHBOARD }
+                            onOpenSetup = { screen = Screen.SETUP }
                         )
                         Screen.GUIDE -> GuideScreen(
                             onBack = { screen = Screen.DASHBOARD }
                         )
                         Screen.HISTORY -> HistoryScreen(
                             sessions = history,
-                            onClear = { viewModel.clearHistory() },
-                            onBack = { screen = Screen.DASHBOARD }
+                            onClear = { viewModel.clearHistory() }
                         )
+                    }
+                        }
+                        if (showBottomNav) {
+                            BottomNav(
+                                current = screen ?: Screen.DASHBOARD,
+                                onSelect = { screen = it }
+                            )
+                        }
                     }
                 }
             }
@@ -209,14 +246,58 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshNow()
     }
+}
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationRequestFromSetup = false
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+/** Bottom nav (the design's Home / History / Guide / Settings).
+ * The design's 4th tab is Analytics — the app has no analytics
+ * screen, so Guide takes its place. */
+@Composable
+private fun BottomNav(current: Screen, onSelect: (Screen) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly
+    ) {
+        BottomNavItem(
+            kind = NavKind.HOME, label = "হোম",
+            active = current == Screen.DASHBOARD
+        ) { onSelect(Screen.DASHBOARD) }
+        BottomNavItem(
+            kind = NavKind.HISTORY, label = "ইতিহাস",
+            active = current == Screen.HISTORY
+        ) { onSelect(Screen.HISTORY) }
+        BottomNavItem(
+            kind = NavKind.GUIDE, label = "গাইড",
+            active = current == Screen.GUIDE
+        ) { onSelect(Screen.GUIDE) }
+        BottomNavItem(
+            kind = NavKind.SETTINGS, label = "সেটিংস",
+            active = current == Screen.SETTINGS
+        ) { onSelect(Screen.SETTINGS) }
+    }
+}
+
+@Composable
+private fun BottomNavItem(
+    kind: NavKind,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        NavGlyph(kind = kind, active = active)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) ElectricGreen else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

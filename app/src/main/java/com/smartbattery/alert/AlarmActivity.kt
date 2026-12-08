@@ -14,11 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -32,7 +29,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.smartbattery.alert.ui.theme.DangerRed
+import com.smartbattery.alert.ui.components.BatteryRing
+import com.smartbattery.alert.ui.components.GreenButton
 import com.smartbattery.alert.ui.theme.SmartBatteryAlertProTheme
 
 /**
@@ -80,10 +78,14 @@ class AlarmActivity : ComponentActivity() {
     private var percent by mutableIntStateOf(100)
     private var message by mutableStateOf("")
 
-    /** Charger unplugged while the alarm screen is up: close the screen (and stop the sound). */
+    /** Charger unplugged while the alarm screen is up, or the
+     * notification's "বন্ধ করো" stopped the service: close the
+     * screen (and stop the sound). */
     private val unplugReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_POWER_DISCONNECTED) {
+            if (intent.action == Intent.ACTION_POWER_DISCONNECTED ||
+                intent.action == AlarmService.ACTION_ALARM_STOPPED
+            ) {
                 stopAndFinish()
             }
         }
@@ -96,7 +98,9 @@ class AlarmActivity : ComponentActivity() {
             ?: defaultMessage(percent)
         ContextCompat.registerReceiver(
             this, unplugReceiver,
-            IntentFilter(Intent.ACTION_POWER_DISCONNECTED),
+            IntentFilter(Intent.ACTION_POWER_DISCONNECTED).apply {
+                addAction(AlarmService.ACTION_ALARM_STOPPED)
+            },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -132,12 +136,7 @@ class AlarmActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Spacer(Modifier.height(24.dp))
-                        Text(
-                            text = "${toBengaliDigits(percent)}%",
-                            fontSize = 96.sp,
-                            textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
+                        BatteryRing(levelPercent = percent)
                         Spacer(Modifier.height(16.dp))
                         Text(
                             text = message,
@@ -146,15 +145,13 @@ class AlarmActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Spacer(Modifier.height(48.dp))
-                        Button(
+                        GreenButton(
+                            text = "বন্ধ করো",
                             onClick = { stopAndFinish() },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(72.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
-                        ) {
-                            Text("বন্ধ করো", fontSize = 28.sp)
-                        }
+                            danger = true,
+                            fontSize = 28,
+                            height = 72.dp
+                        )
                     }
                 }
             }

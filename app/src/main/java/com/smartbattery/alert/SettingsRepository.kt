@@ -122,7 +122,6 @@ data class AppSettings(
 
     fun thresholdFor(percent: Int): ThresholdSetting? =
         thresholds.firstOrNull { it.percent == percent }
-            ?: if (percent == customPercent) ThresholdSetting(percent, true, true, true, true) else null
 
     fun connectionAlertFor(id: String): ConnectionAlertSetting? =
         connectionAlerts.firstOrNull { it.id == id }
@@ -177,11 +176,16 @@ class SettingsRepository(private val context: Context) {
         val REMOTE_UPDATE_NAME = stringPreferencesKey("remote_update_name")
         val REMOTE_UPDATE_URL = stringPreferencesKey("remote_update_url")
         val REMOTE_UPDATE_NOTES = stringPreferencesKey("remote_update_notes")
+        /** Update versionCode the user dismissed — kept, so a restart
+            or an offline check never pops the same banner again. */
+        val DISMISSED_UPDATE_CODE = longPreferencesKey("dismissed_update_code")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         val defaults = AppSettings.defaults()
-        val custom = prefs[Keys.CUSTOM_PERCENT] ?: defaults.customPercent
+        // A stored 0 (or an old/corrupt value) would build a 0%
+        // threshold that is always "due" — clamp on read, not just on write.
+        val custom = (prefs[Keys.CUSTOM_PERCENT] ?: defaults.customPercent).coerceIn(1, 100)
         val percents = (AppSettings.DEFAULT_PERCENTS + custom).distinct().sortedDescending()
         defaults.copy(
             mode = runCatching {
@@ -256,6 +260,12 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCustomPercent(percent: Int) {
         val value = percent.coerceIn(1, 100)
+        val oldCustom = context.dataStore.data.first()[Keys.CUSTOM_PERCENT]
+            ?: AppSettings.defaults().customPercent
+        // Fired-set housekeeping needs the live level: a new % the
+        // level already passed must not ring the moment it is saved,
+        // and the old % must not linger in the fired set.
+        val info = BatteryManagerHelper.readCurrent(context)
         context.dataStore.edit {
             it[Keys.CUSTOM_PERCENT] = value
             // Saving a custom % means "alert me at this level": turn
@@ -270,6 +280,15 @@ class SettingsRepository(private val context: Context) {
             it[Keys.notification(value)] = true
             it[Keys.alarm(value)] = true
             it[Keys.vibration(value)] = true
+            val fired = it[Keys.FIRED].orEmpty()
+                .split(",").mapNotNull { s -> s.toIntOrNull() }.toMutableSet()
+            if (oldCustom != value) fired.remove(oldCustom)
+            val level = info?.levelPercent ?: -1
+            if (level >= 0) {
+                val alreadyPassed = if (info?.isCharging == true) level >= value else level <= value
+                if (alreadyPassed) fired += value else fired.remove(value)
+            }
+            it[Keys.FIRED] = fired.joinToString(",")
         }
     }
 
@@ -399,8 +418,16 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit {
             val start = it[Keys.SESSION_START] ?: return@edit
             val parts = start.split("|")
-            val startMs = parts.getOrNull(0)?.toLongOrNull() ?: return@edit
-            val startPercent = parts.getOrNull(1)?.toIntOrNull() ?: return@edit
+            // A corrupt stored session must not stick forever: drop
+            // the key so future sessions can start again.
+            val startMs = parts.getOrNull(0)?.toLongOrNull() ?: run {
+                it.remove(Keys.SESSION_START)
+                return@edit
+            }
+            val startPercent = parts.getOrNull(1)?.toIntOrNull() ?: run {
+                it.remove(Keys.SESSION_START)
+                return@edit
+            }
             val sessions = parseHistory(it[Keys.HISTORY].orEmpty()).toMutableList()
             sessions += ChargeSession(startMs, startPercent, nowMs, levelPercent)
             it[Keys.HISTORY] = sessions.takeLast(30).joinToString(";") { s ->
@@ -457,7 +484,55 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it.remove(Keys.FIRED) }
     }
 
+    /** Update versionCode the user dismissed, or null if none. */
+    val dismissedUpdateCode: Flow<Long?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.DISMISSED_UPDATE_CODE]
+    }
+
+    suspend fun setDismissedUpdateCode(code: Long?) {
+        context.dataStore.edit {
+            if (code == null) it.remove(Keys.DISMISSED_UPDATE_CODE)
+            else it[Keys.DISMISSED_UPDATE_CODE] = code
+        }
+    }
+
     suspend fun resetToDefaults() {
-        context.dataStore.edit { it.clear() }
+        // Reset ONLY the settings — never the history, the open
+        // session, the remote kill-switch/update cache, the setup
+        // flag, or the fired set. The old version cleared the whole
+        // store: the admin kill-switch cache vanished (fail-open, so
+        // the app came back on until the next fetch) and the
+        // first-launch checklist re-appeared.
+        context.dataStore.edit { prefs ->
+            // Read the custom % BEFORE removing it — its threshold
+            // keys (t_<old>_*) must be reset too.
+            val custom = prefs[Keys.CUSTOM_PERCENT]
+                ?: AppSettings.defaults().customPercent
+            prefs.remove(Keys.MODE)
+            prefs.remove(Keys.BACKUP)
+            prefs.remove(Keys.ALARM_SOUND)
+            prefs.remove(Keys.ALARM_TONE)
+            prefs.remove(Keys.VIBRATION)
+            prefs.remove(Keys.CUSTOM_PERCENT)
+            prefs.remove(Keys.VOICE_ANNOUNCE)
+            prefs.remove(Keys.REPEAT_FULL_REMINDER)
+            prefs.remove(Keys.APP_FULLY_STOPPED)
+            (AppSettings.DEFAULT_PERCENTS + custom).distinct().forEach { p ->
+                prefs.remove(Keys.enabled(p))
+                prefs.remove(Keys.notification(p))
+                prefs.remove(Keys.alarm(p))
+                prefs.remove(Keys.vibration(p))
+            }
+            ConnectionAlertSetting.ALL_IDS.forEach { id ->
+                prefs.remove(Keys.connEnabled(id))
+                prefs.remove(Keys.connNotification(id))
+                prefs.remove(Keys.connAlarm(id))
+                prefs.remove(Keys.connVibration(id))
+            }
+            prefs.remove(Keys.OVERHEAT_ENABLED)
+            prefs.remove(Keys.OVERHEAT_NOTIFICATION)
+            prefs.remove(Keys.OVERHEAT_ALARM)
+            prefs.remove(Keys.OVERHEAT_VIBRATION)
+        }
     }
 }

@@ -9,8 +9,11 @@ import com.smartbattery.alert.workers.BatteryBackupWorker
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Decides, for one battery reading, whether any configured threshold
@@ -26,6 +29,18 @@ import kotlinx.coroutines.launch
 object BatteryAlertEngine {
 
     const val BACKUP_WORK_NAME = "battery-backup-check"
+
+    /**
+     * Serialises every reading: ACTION_BATTERY_CHANGED arrives often,
+     * and the same reading can enter from the ViewModel receiver, the
+     * manifest receiver, and the backup worker at once. Without this,
+     * two coroutines could both see a threshold as not-fired and both
+     * ring it, and the fired-set read-modify-write could lose updates.
+     */
+    private val engineMutex = Mutex()
+
+    /** One shared scope for handleReading — no unbounded scope per reading. */
+    private val engineScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
     /** Last charging state seen in this process; null = not synced yet. */
     @Volatile
@@ -58,6 +73,12 @@ object BatteryAlertEngine {
     }
 
     suspend fun onBatteryChanged(context: Context, settings: AppSettings, info: BatteryInfo) {
+        engineMutex.withLock {
+            onBatteryChangedLocked(context, settings, info)
+        }
+    }
+
+    private suspend fun onBatteryChangedLocked(context: Context, settings: AppSettings, info: BatteryInfo) {
         // Local kill switch (Part C, issue 10): fully stopped = no
         // threshold, overheat, or reminder fires from any path.
         if (settings.appFullyStopped) return
@@ -66,7 +87,15 @@ object BatteryAlertEngine {
         val repository = SettingsRepository(context.applicationContext)
         // Admin kill switch (Firebase, cached): while the app is off,
         // no threshold, overheat, or reminder fires from any path.
-        if (repository.remoteDisabled.first()) return
+        // A ringing alarm must stop here too — merely returning would
+        // leave it ringing until the next reading that happens to
+        // take another path.
+        if (repository.remoteDisabled.first()) {
+            AlarmManagerHelper.stopAlarm()
+            AlarmManagerHelper.stopAlarmService(context.applicationContext)
+            AlarmManagerHelper.cancelFullReminder(context.applicationContext)
+            return
+        }
         val fired = repository.firedThresholds.first().toMutableSet()
 
         // Charger unplugged: the next plug-in starts a new charging
@@ -98,12 +127,24 @@ object BatteryAlertEngine {
             fired.forEach { repository.markFired(it) }
         }
         if (!info.isCharging) {
-            // Low thresholds (below 50%) fire while discharging; high ones need charging.
+            // Low thresholds (30% or below) fire while discharging;
+            // high ones need charging.
             fireDue(context, settings, info, fired, repository, chargingOnly = false)
         } else {
             fireDue(context, settings, info, fired, repository, chargingOnly = true)
         }
         checkOverheat(context, settings, info, repository)
+        // Process-death recovery for the 100% reminder: if the process
+        // died while plugged in at 100%, the fired flag survived but
+        // the 5-minute chain died with it. Re-schedule it — but only
+        // when none is already pending, so the 5-minute cadence is
+        // never reset by the frequent battery readings.
+        if (info.isCharging && info.levelPercent >= 100 && settings.repeatFullReminder) {
+            val t100 = settings.thresholdFor(100)
+            if (t100?.enabled == true && !AlarmManagerHelper.isFullReminderScheduled(context)) {
+                AlarmManagerHelper.scheduleFullReminder(context)
+            }
+        }
     }
 
     /**
@@ -122,24 +163,32 @@ object BatteryAlertEngine {
         if (info.temperatureCelsius.isNaN()) return
         val fired = repository.overheatFired.first()
         if (info.temperatureCelsius >= 40f && !fired) {
-            repository.setOverheatFired(true)
             val tempText = "%.1f".format(info.temperatureCelsius)
             val title = "ব্যাটারি গরম হয়ে গেছে"
             val text = "তাপমাত্রা $tempText°C — চার্জার খুলে ঠান্ডা হতে দাও"
+            var delivered = false
             if (overheat.notification && NotificationHelper.hasPermission(context)) {
                 NotificationHelper.showBatteryNotification(context, title, text)
+                delivered = true
             }
             if (overheat.vibration && settings.vibration) {
                 AlarmManagerHelper.vibrateOnce(context)
+                delivered = true
             }
             if (overheat.alarm && settings.alarmSound) {
                 AlarmManagerHelper.startConnectionAlarmService(
                     context, settings.alarmToneUri, title, text
                 )
+                delivered = true
             }
             if (settings.voiceAnnounce) {
                 VoiceAnnouncer.speak(context, "ব্যাটারি গরম হয়ে গেছে — চার্জার খুলে ফেলো")
+                delivered = true
             }
+            // Mark fired only when at least one channel actually tried
+            // to alert — otherwise a silent failure would burn this
+            // hot episode forever with no alert at all.
+            if (delivered) repository.setOverheatFired(true)
         } else if (info.temperatureCelsius < 38f && fired) {
             // Cooled down: re-arm for the next hot episode.
             repository.setOverheatFired(false)
@@ -158,25 +207,33 @@ object BatteryAlertEngine {
             if (!threshold.enabled) continue
             if (threshold.percent in fired) continue
             val due = if (chargingOnly) {
+                // Any threshold at or below the level is due while
+                // charging — a low threshold (e.g. 10%) also fires as
+                // catch-up right after plugging in.
                 info.levelPercent >= threshold.percent
             } else {
                 // Discharging: only low thresholds (<= 30%) are due.
                 threshold.percent <= 30 && info.levelPercent <= threshold.percent
             }
             if (!due) continue
-            repository.markFired(threshold.percent)
-            fired += threshold.percent
             val title = if (threshold.percent >= 100) {
-                "Battery full — 100%"
+                "ব্যাটারি ১০০% হয়েছে — চার্জার খুলে ফেলো"
             } else {
-                "Battery ${threshold.percent}%"
+                "ব্যাটারি ${toBengaliDigits(threshold.percent)}% হয়েছে"
             }
-            val text = if (info.isCharging) "Charging · ${info.levelPercent}%" else "Discharging · ${info.levelPercent}%"
+            val text = if (info.isCharging) {
+                "চার্জ হচ্ছে · ${toBengaliDigits(info.levelPercent)}%"
+            } else {
+                "চার্জ কমছে · ${toBengaliDigits(info.levelPercent)}%"
+            }
+            var delivered = false
             if (threshold.notification && NotificationHelper.hasPermission(context)) {
                 NotificationHelper.showBatteryNotification(context, title, text)
+                delivered = true
             }
             if (threshold.vibration && settings.vibration) {
                 AlarmManagerHelper.vibrateOnce(context)
+                delivered = true
             }
             if (threshold.alarm && settings.alarmSound) {
                 if (info.isCharging && threshold.percent >= 50) {
@@ -202,6 +259,7 @@ object BatteryAlertEngine {
                         context, settings.alarmToneUri, alarmTitle, alarmText
                     )
                 }
+                delivered = true
             }
             if (settings.voiceAnnounce) {
                 val message = when {
@@ -213,8 +271,17 @@ object BatteryAlertEngine {
                         "ব্যাটারি ${toBengaliDigits(threshold.percent)} শতাংশ — চার্জার লাগাও"
                 }
                 VoiceAnnouncer.speak(context, message)
+                delivered = true
             }
-            if (threshold.percent >= 100 && info.isCharging && settings.repeatFullReminder) {
+            // Mark fired only after at least one channel actually
+            // tried — marking first meant a failed alert (no
+            // permission, dead service) could never ring again until
+            // the charger was unplugged.
+            if (delivered) {
+                repository.markFired(threshold.percent)
+                fired += threshold.percent
+            }
+            if (delivered && threshold.percent >= 100 && info.isCharging && settings.repeatFullReminder) {
                 // First reminder in 5 minutes; each firing re-schedules
                 // itself until the charger is unplugged.
                 AlarmManagerHelper.scheduleFullReminder(context)
@@ -224,7 +291,7 @@ object BatteryAlertEngine {
 
     /** Convenience entry point for the ViewModel/worker when settings are not yet loaded. */
     fun handleReading(context: Context, info: BatteryInfo) {
-        CoroutineScope(Dispatchers.Default).launch {
+        engineScope.launch {
             val repository = SettingsRepository(context.applicationContext)
             val settings = repository.settings.first()
             onBatteryChanged(context.applicationContext, settings, info)

@@ -1,5 +1,6 @@
 package com.smartbattery.alert.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,10 +13,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -37,11 +38,21 @@ import com.smartbattery.alert.ChargingEstimate
 import com.smartbattery.alert.OperatingMode
 import com.smartbattery.alert.UpdateDownloadState
 import com.smartbattery.alert.UpdateInfo
+import com.smartbattery.alert.toBengaliDigits
 import com.smartbattery.alert.ui.components.BatteryRing
+import com.smartbattery.alert.ui.components.GlowCard
+import com.smartbattery.alert.ui.components.GreenButton
+import com.smartbattery.alert.ui.components.GreenOutlineButton
 import com.smartbattery.alert.ui.components.SkeletonBox
 import com.smartbattery.alert.ui.theme.DangerRed
 import com.smartbattery.alert.ui.theme.ElectricGreen
 
+/**
+ * Home dashboard — the user's UI design: dark black-green, big
+ * glowing battery ring, three stat cards, green pill buttons.
+ * Navigation lives in the bottom nav (MainActivity); this screen
+ * shows state and actions only.
+ */
 @Composable
 fun DashboardScreen(
     battery: BatteryInfo,
@@ -52,10 +63,6 @@ fun DashboardScreen(
     viewModel: BatteryViewModel,
     updateAvailable: UpdateInfo?,
     updateDownloadState: UpdateDownloadState,
-    onOpenSettings: () -> Unit,
-    onOpenSetup: () -> Unit,
-    onOpenGuide: () -> Unit,
-    onOpenHistory: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onDismissUpdate: () -> Unit
 ) {
@@ -69,9 +76,9 @@ fun DashboardScreen(
         Text("Smart Battery Alert Pro", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(16.dp))
 
-        // "অ্যাপ সম্পূর্ণ বন্ধ" (Part C, issue 10): shown first, even
-        // before any battery reading arrives, so the stopped state is
-        // never hidden behind the skeleton.
+        // "অ্যাপ সম্পূর্ণ বন্ধ": shown first, even before any battery
+        // reading arrives, so the stopped state is never hidden
+        // behind the skeleton.
         if (settings.appFullyStopped) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -84,7 +91,7 @@ fun DashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "⛔ অ্যাপ সম্পূর্ণ বন্ধ আছে",
+                        "অ্যাপ সম্পূর্ণ বন্ধ আছে",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
@@ -94,20 +101,19 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
-                    Button(
-                        onClick = { viewModel.setAppFullyStopped(false) },
-                        modifier = Modifier.heightIn(min = 56.dp)
-                    ) { Text("আবার চালু করো") }
+                    GreenButton(
+                        text = "আবার চালু করো",
+                        onClick = { viewModel.setAppFullyStopped(false) }
+                    )
                 }
             }
             Spacer(Modifier.height(16.dp))
         }
 
         // First launch: no battery reading yet — show skeleton
-        // placeholders (the menarul.tech-style shimmer) instead of a
-        // blank screen or a spinner.
+        // placeholders instead of a blank screen or a spinner.
         if (battery.levelPercent < 0) {
-            SkeletonBox(Modifier.size(220.dp))
+            SkeletonBox(Modifier.size(240.dp))
             Spacer(Modifier.height(8.dp))
             SkeletonBox(Modifier.width(140.dp).height(32.dp))
             Spacer(Modifier.height(16.dp))
@@ -121,105 +127,135 @@ fun DashboardScreen(
         Spacer(Modifier.height(8.dp))
         Text(
             text = when {
-                battery.isFull -> "Full"
-                battery.isCharging -> "Charging"
-                else -> "Discharging"
+                battery.isFull -> "সম্পূর্ণ"
+                battery.isCharging -> "চার্জ হচ্ছে"
+                else -> "চার্জ কমছে"
             },
             style = MaterialTheme.typography.headlineSmall,
             color = if (battery.isCharging) ElectricGreen else MaterialTheme.colorScheme.onBackground
         )
         Spacer(Modifier.height(16.dp))
 
+        // Design's three stat cards: Health / Temperature / Speed.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            StatCard(
+                label = "স্বাস্থ্য",
+                value = BatteryManagerHelper.healthLabel(battery.health),
+                modifier = Modifier.weight(1f)
+            )
+            StatCard(
+                label = "তাপমাত্রা",
+                value = if (battery.temperatureCelsius.isNaN()) {
+                    "—"
+                } else {
+                    "${toBengaliDigits("%.1f".format(battery.temperatureCelsius))}°C"
+                },
+                modifier = Modifier.weight(1f)
+            )
+            StatCard(
+                label = "গতি",
+                value = if (battery.isCharging && battery.chargingCurrentMa != null) {
+                    "+${toBengaliDigits(battery.chargingCurrentMa)} mA"
+                } else {
+                    "—"
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+
+        // Design's "Full Charge" pill, while charging.
         if (battery.isCharging && !battery.isFull && battery.levelPercent in 0..99) {
+            when (val e = estimate) {
+                is ChargingEstimate.Ready -> {
+                    FullChargePill("ফুল চার্জ: ${minutesText(e.minutesToFull)}")
+                }
+                ChargingEstimate.Calculating -> {
+                    FullChargePill("ফুল চার্জ: হিসাব হচ্ছে…")
+                }
+                ChargingEstimate.NotCharging -> {
+                    // Card below still shows the estimate detail.
+                }
+            }
+            Spacer(Modifier.height(16.dp))
             ChargingEstimateCard(estimate = estimate)
             Spacer(Modifier.height(16.dp))
         }
 
         if (!battery.temperatureCelsius.isNaN() && battery.temperatureCelsius >= 40f) {
             Text(
-                text = "⚠ ব্যাটারি গরম — %.1f °C, চার্জার খুলে ঠান্ডা হতে দাও".format(battery.temperatureCelsius),
+                text = "ব্যাটারি গরম — ${toBengaliDigits("%.1f".format(battery.temperatureCelsius))} °C, চার্জার খুলে ঠান্ডা হতে দাও",
                 style = MaterialTheme.typography.titleMedium,
                 color = DangerRed
             )
             Spacer(Modifier.height(16.dp))
         }
 
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InfoRow("Charging type", BatteryManagerHelper.chargingTypeLabel(battery.chargingType))
-                InfoRow(
-                    "Temperature",
-                    if (battery.temperatureCelsius.isNaN()) "—" else "%.1f °C".format(battery.temperatureCelsius)
-                )
-                InfoRow(
-                    "Voltage",
-                    if (battery.voltageVolts.isNaN()) "—" else "%.2f V".format(battery.voltageVolts)
-                )
-                InfoRow(
-                    "Mode",
-                    if (settings.mode == OperatingMode.SMART_EVENT) "Smart Event Mode" else "Background OFF (manual)"
-                )
-                InfoRow("Alarm", if (alarmPlaying) "RINGING" else "Idle")
-                InfoRow(
-                    "Notification permission",
-                    if (notificationGranted) "Granted" else "Not granted — tap Setup"
-                )
-                InfoRow(
-                    "Background monitoring",
-                    if (settings.mode == OperatingMode.SMART_EVENT) {
-                        if (settings.backupChecking) "Event-driven + 15-min backup" else "Event-driven only"
-                    } else {
-                        "OFF — Check Now only"
-                    }
-                )
-                InfoRow(
-                    "Alarm volume",
-                    "%.0f%% of phone Alarm Volume (never changed by this app)".format(
-                        AlarmManagerHelper.alarmVolumeFraction(
-                            LocalContext.current
-                        ) * 100
-                    )
-                )
-            }
+        GlowCard {
+            InfoRow("চার্জের ধরন", BatteryManagerHelper.chargingTypeLabel(battery.chargingType))
+            InfoRow(
+                "তাপমাত্রা",
+                if (battery.temperatureCelsius.isNaN()) "—" else "${toBengaliDigits("%.1f".format(battery.temperatureCelsius))} °C"
+            )
+            InfoRow(
+                "ভোল্টেজ",
+                if (battery.voltageVolts.isNaN()) "—" else "${toBengaliDigits("%.2f".format(battery.voltageVolts))} V"
+            )
+            InfoRow(
+                "চালার মোড",
+                if (settings.mode == OperatingMode.SMART_EVENT) "Smart Event" else "ব্যাকগ্রাউন্ড বন্ধ"
+            )
+            InfoRow("অ্যালার্ম", if (alarmPlaying) "বাজছে" else "বন্ধ")
+            InfoRow(
+                "নোটিফিকেশন",
+                if (notificationGranted) "দেওয়া আছে" else "দেওয়া হয়নি — সেটআপে যাও"
+            )
+            InfoRow(
+                "ব্যাকগ্রাউন্ড",
+                if (settings.mode == OperatingMode.SMART_EVENT) {
+                    if (settings.backupChecking) "ইভেন্ট + ১৫ মিনিট ব্যাকআপ" else "শুধু ইভেন্ট"
+                } else {
+                    "বন্ধ — শুধু এখনই চেক করো"
+                }
+            )
+            InfoRow(
+                "অ্যালার্মের ভলিউম",
+                "ফোনের অ্যালার্ম ভলিউমের ${toBengaliDigits("%.0f".format(AlarmManagerHelper.alarmVolumeFraction(LocalContext.current) * 100))}% — অ্যাপ নিজে বদলায় না"
+            )
         }
 
         Spacer(Modifier.height(16.dp))
-        // "অ্যাপ সম্পূর্ণ বন্ধ" toggle (Part C, issue 10): visible while
-        // the app is running, so the user can stop everything from here
-        // without opening Settings. When stopped, the red banner above
+        // "অ্যাপ সম্পূর্ণ বন্ধ" toggle: visible while the app is
+        // running, so the user can stop everything from here without
+        // opening Settings. When stopped, the red banner above
         // replaces this card.
         if (!settings.appFullyStopped) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "অ্যাপ সম্পূর্ণ বন্ধ",
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = settings.appFullyStopped,
-                            onCheckedChange = { viewModel.setAppFullyStopped(it) }
-                        )
-                    }
+            GlowCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        "চালু করলে সব ব্যাকগ্রাউন্ড কাজ বন্ধ হবে — কোনো অ্যালার্ম, " +
-                            "নোটিফিকেশন বা ১৫ মিনিটের ব্যাকআপ চেক চলবে না। " +
-                            "আবার বন্ধ করলে আগের মোডেই ফিরবে।",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+                        "অ্যাপ সম্পূর্ণ বন্ধ",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = settings.appFullyStopped,
+                        onCheckedChange = { viewModel.setAppFullyStopped(it) }
                     )
                 }
+                Text(
+                    "চালু করলে সব ব্যাকগ্রাউন্ড কাজ বন্ধ হবে — কোনো অ্যালার্ম, " +
+                        "নোটিফিকেশন বা ১৫ মিনিটের ব্যাকআপ চেক চলবে না। " +
+                        "আবার বন্ধ করলে আগের মোডেই ফিরবে।",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+                )
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -227,58 +263,38 @@ fun DashboardScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Button(
+            GreenButton(
+                text = "এখনই চেক করো",
                 onClick = { viewModel.refreshNow() },
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) { Text("Check Now") }
-            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                fontSize = 15
+            )
+            GreenOutlineButton(
+                text = "নোটিফিকেশন পরীক্ষা",
                 onClick = { viewModel.testNotification() },
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) { Text("Test Notification") }
+                modifier = Modifier.weight(1f),
+                fontSize = 15
+            )
         }
         Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
+            GreenOutlineButton(
+                text = "অ্যালার্ম পরীক্ষা",
                 onClick = { viewModel.testAlarm() },
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) { Text("Test Alarm") }
-            Button(
+                modifier = Modifier.weight(1f),
+                fontSize = 15
+            )
+            GreenButton(
+                text = "অ্যালার্ম বন্ধ করো",
                 onClick = { viewModel.stopAlarm() },
                 enabled = alarmPlaying,
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
-            ) { Text("Stop Alarm") }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) { Text("Settings") }
-            OutlinedButton(
-                onClick = onOpenSetup,
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) { Text("Advanced Setup") }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedButton(
-                onClick = onOpenGuide,
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) { Text("কীভাবে ব্যবহার করবে") }
-            OutlinedButton(
-                onClick = onOpenHistory,
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) { Text("চার্জিং ইতিহাস") }
+                modifier = Modifier.weight(1f),
+                danger = true,
+                fontSize = 15
+            )
         }
         Spacer(Modifier.height(8.dp))
         when (updateDownloadState) {
@@ -297,8 +313,8 @@ fun DashboardScreen(
             }
         }
         Text(
-            text = "Android and Xiaomi HyperOS may delay background events. " +
-                "See Advanced Setup — no app can guarantee every background event.",
+            text = "অ্যান্ড্রয়েড আর HyperOS ব্যাকগ্রাউন্ড ইভেন্ট দেরি করাতে পারে। " +
+                "সেটআপ দেখো — কোনো অ্যাপই সব ব্যাকগ্রাউন্ড ইভেন্টের গ্যারান্টি দিতে পারে না।",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
         )
@@ -329,54 +345,107 @@ fun DashboardScreen(
     }
 }
 
+/** "১২ মিনিট" / "১ ঘণ্টা ১২ মিনিট" — Bengali digits, one place. */
+private fun minutesText(minutes: Int): String {
+    return if (minutes < 60) {
+        "~${toBengaliDigits(minutes)} মিনিট"
+    } else {
+        "~${toBengaliDigits(minutes / 60)} ঘণ্টা ${toBengaliDigits(minutes % 60)} মিনিট"
+    }
+}
+
+/** The design's bright green "Full Charge" pill. */
+@Composable
+private fun FullChargePill(text: String) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = ElectricGreen),
+        shape = RoundedCornerShape(24.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.titleMedium,
+            color = androidx.compose.ui.graphics.Color.Black,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+        )
+    }
+}
+
+@Composable
+private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, ElectricGreen.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            Modifier.padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+            )
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium,
+                color = ElectricGreen
+            )
+        }
+    }
+}
+
 @Composable
 private fun ChargingEstimateCard(estimate: ChargingEstimate) {
     val context = LocalContext.current
     val timeFormat = remember(context) {
         android.text.format.DateFormat.getTimeFormat(context)
     }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Charging estimate", style = MaterialTheme.typography.titleMedium)
-            when (val e = estimate) {
-                is ChargingEstimate.Ready -> {
-                    EstimateRow("Charging speed", "%.1f %%/min".format(e.ratePercentPerMin))
-                    EstimateRow("Full in", "~${e.minutesToFull} min")
+    GlowCard {
+        Text("চার্জের হিসাব", style = MaterialTheme.typography.titleMedium)
+        when (val e = estimate) {
+            is ChargingEstimate.Ready -> {
+                EstimateRow(
+                    "চার্জের গতি",
+                    "${toBengaliDigits("%.1f".format(e.ratePercentPerMin))} %/মিনিট"
+                )
+                EstimateRow("ফুল হবে", minutesText(e.minutesToFull))
+                EstimateRow(
+                    "রেডি হবে",
+                    toBengaliDigits(timeFormat.format(java.util.Date(e.readyAtMillis)))
+                )
+                if (e.nextThresholdPercent != null && e.minutesToNextThreshold != null) {
                     EstimateRow(
-                        "Ready at",
-                        timeFormat.format(java.util.Date(e.readyAtMillis))
-                    )
-                    if (e.nextThresholdPercent != null && e.minutesToNextThreshold != null) {
-                        EstimateRow("${e.nextThresholdPercent}% in", "~${e.minutesToNextThreshold} min")
-                    }
-                    if (e.currentMa != null) {
-                        val power = e.powerWatts?.let { " · %.1f W".format(it) }.orEmpty()
-                        EstimateRow("Charging current", "${e.currentMa} mA$power")
-                    }
-                    Text(
-                        "Estimate from the recent charging rate — it moves if charging slows down near full.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+                        "${toBengaliDigits(e.nextThresholdPercent)}% হবে",
+                        minutesText(e.minutesToNextThreshold)
                     )
                 }
-                ChargingEstimate.Calculating -> {
-                    Text(
-                        "Calculating… — the level has to rise 1% first.",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
+                if (e.currentMa != null) {
+                    val power = e.powerWatts?.let { " · ${toBengaliDigits("%.1f".format(it))} W" }.orEmpty()
+                    EstimateRow("চার্জের কারেন্ট", "${toBengaliDigits(e.currentMa)} mA$power")
                 }
-                ChargingEstimate.NotCharging -> {
-                    // The card is only shown while charging, so this
-                    // just means no reading has fed the sampler yet —
-                    // never leave the card blank while charging.
-                    Text(
-                        "হিসাব হচ্ছে… — চার্জের গতি মাপা হচ্ছে।",
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                }
+                Text(
+                    "শেষের চার্জের গতি থেকে হিসাব — ফুলের কাছে গতি কমলে সময় বদলাবে।",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
+                )
+            }
+            ChargingEstimate.Calculating -> {
+                Text(
+                    "হিসাব হচ্ছে… — লেভেল ১% বাড়তে হবে।",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
+            ChargingEstimate.NotCharging -> {
+                // The card is only shown while charging, so this
+                // just means no reading has fed the sampler yet —
+                // never leave the card blank while charging.
+                Text(
+                    "হিসাব হচ্ছে… — চার্জের গতি মাপা হচ্ছে।",
+                    style = MaterialTheme.typography.bodyLarge
+                )
             }
         }
     }

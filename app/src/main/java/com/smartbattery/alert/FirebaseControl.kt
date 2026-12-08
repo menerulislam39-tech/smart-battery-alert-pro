@@ -69,7 +69,7 @@ object FirebaseControl {
     private fun parseUpdate(json: JSONObject): UpdateInfo =
         UpdateInfo(
             versionCode = json.optLong("versionCode", 0),
-            versionName = json.optString("versionName", ""),
+            versionName = json.optString("versionName", "").ifBlank { "নতুন ভার্সন" },
             apkUrl = json.optString("apkUrl", ""),
             notes = json.optString("notes", "")
         )
@@ -139,7 +139,11 @@ object FirebaseControl {
                     lastStatus?.let(onStatus)
                 }
                 path.startsWith("/update/") -> {
-                    val base = lastUpdate ?: return
+                    // A patch can arrive before any full tree (e.g. a
+                    // reconnect mid-edit): keep its fields on an empty
+                    // base instead of dropping them, and only notify
+                    // once the update is complete enough to use.
+                    val base = lastUpdate ?: UpdateInfo(0, "", "", "")
                     lastUpdate = when (path.removePrefix("/update/")) {
                         "versionCode" -> base.copy(versionCode = (data as? Number)?.toLong() ?: return)
                         "versionName" -> base.copy(versionName = data as? String ?: return)
@@ -147,7 +151,9 @@ object FirebaseControl {
                         "notes" -> base.copy(notes = data as? String ?: return)
                         else -> return
                     }
-                    lastUpdate?.let(onUpdate)
+                    lastUpdate?.let {
+                        if (it.versionCode > 0 && it.apkUrl.isNotBlank()) onUpdate(it)
+                    }
                 }
             }
         }
@@ -165,6 +171,7 @@ object FirebaseControl {
 
         val backoffs = longArrayOf(2_000L, 5_000L, 10_000L, 30_000L)
         var failures = 0
+        var authRevoked = false
         while (isActive()) {
             var receivedEvent = false
             try {
@@ -182,6 +189,19 @@ object FirebaseControl {
                         val line = reader.readLine() ?: break
                         when {
                             line.isBlank() -> {
+                                if (event == "auth_revoked") {
+                                    // Permission revoked: reconnecting
+                                    // cannot fix it — stop the stream
+                                    // like a 401/403 below.
+                                    authRevoked = true
+                                    break
+                                }
+                                if (event == "cancel") {
+                                    // Firebase cancelled this stream:
+                                    // drop the connection and reconnect
+                                    // with backoff below.
+                                    break
+                                }
                                 if ((event == "put" || event == "patch") &&
                                     dataLines.isNotEmpty()
                                 ) {
@@ -227,6 +247,7 @@ object FirebaseControl {
             } catch (_: Exception) {
                 // Network drop: fall through to the backoff below.
             }
+            if (authRevoked) return@withContext
             if (!isActive()) break
             if (receivedEvent) failures = 0
             delay(backoffs[minOf(failures, backoffs.lastIndex)])

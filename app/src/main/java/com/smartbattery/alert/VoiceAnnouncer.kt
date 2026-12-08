@@ -5,6 +5,8 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Speaks battery alerts out loud in Bengali, using the phone's own
@@ -20,8 +22,13 @@ object VoiceAnnouncer {
     @Volatile
     private var tts: TextToSpeech? = null
 
-    @Volatile
-    private var starting = false
+    /** Guarded atomically: two speak() calls at once used to start
+     * two TTS engines and leak the first. */
+    private val starting = AtomicBoolean(false)
+
+    /** Monotonic utterance ids — the old currentTimeMillis id could
+     * collide when two alerts fired in the same millisecond. */
+    private val utteranceCounter = AtomicLong(0)
 
     /** Speak one Bengali sentence. Does nothing if TTS cannot start. */
     fun speak(context: Context, text: String) {
@@ -30,10 +37,9 @@ object VoiceAnnouncer {
             speakNow(engine, text)
             return
         }
-        if (starting) return
-        starting = true
+        if (!starting.compareAndSet(false, true)) return
         tts = TextToSpeech(context.applicationContext) { status ->
-            starting = false
+            starting.set(false)
             if (status != TextToSpeech.SUCCESS) {
                 tts = null
                 return@TextToSpeech
@@ -64,7 +70,11 @@ object VoiceAnnouncer {
                     AudioManager.STREAM_ALARM.toString()
                 )
             }
-            engine.speak(text, TextToSpeech.QUEUE_ADD, params, "sba-${System.currentTimeMillis()}")
+            // FLUSH, not ADD: alerts replace each other — a queue of
+            // stale sentences ("85%... 100%...") is worse than the
+            // latest one alone.
+            val id = "sba-${utteranceCounter.incrementAndGet()}"
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, id)
         }
     }
 }

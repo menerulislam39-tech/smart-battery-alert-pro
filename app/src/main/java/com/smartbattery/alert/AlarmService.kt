@@ -36,6 +36,18 @@ class AlarmService : Service() {
         const val EXTRA_MESSAGE = "message"
         /** False for connection alerts: ring, but do not open the lock-screen alarm screen. */
         const val EXTRA_SHOW_FULLSCREEN = "show_fullscreen"
+        /**
+         * Whether unplugging the charger stops this alarm. Battery
+         * alarms: true; connection alerts: false. A separate extra on
+         * purpose — borrowing EXTRA_SHOW_FULLSCREEN for this silently
+         * breaks the day any caller sends a battery alarm without a
+         * full-screen intent.
+         */
+        const val EXTRA_STOP_ON_UNPLUG = "stop_on_unplug"
+        /** Sent when the notification's "বন্ধ করো" stops the service,
+         * so AlarmActivity (if open) closes too instead of staying
+         * on screen with the screen-on flag. */
+        const val ACTION_ALARM_STOPPED = "com.smartbattery.alert.ACTION_ALARM_STOPPED"
         /** Bengali title/text for a connection alert notification. */
         const val EXTRA_TITLE = "title"
         const val EXTRA_TEXT = "text"
@@ -66,7 +78,10 @@ class AlarmService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                stopOnUnplug = intent.getBooleanExtra(EXTRA_SHOW_FULLSCREEN, true)
+                stopOnUnplug = intent.getBooleanExtra(
+                    EXTRA_STOP_ON_UNPLUG,
+                    intent.getBooleanExtra(EXTRA_SHOW_FULLSCREEN, true)
+                )
                 val tone = intent.getStringExtra(EXTRA_TONE_URI)?.let { Uri.parse(it) }
                     ?: AlarmManagerHelper.alarmToneUri(this, null)
                 val percent = intent.getIntExtra(EXTRA_PERCENT, 100)
@@ -98,6 +113,10 @@ class AlarmService : Service() {
                 AlarmManagerHelper.startAlarm(this, tone)
             }
             ACTION_STOP -> {
+                // Tell the alarm screen to close too — stopping only
+                // the service left AlarmActivity open with the screen
+                // kept on, forcing a second "বন্ধ করো" tap.
+                sendBroadcast(Intent(ACTION_ALARM_STOPPED))
                 stopSelf()
             }
         }

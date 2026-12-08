@@ -65,6 +65,10 @@ object ConnectionMonitor {
         callback = cb
         scope.launch {
             runCatching { ConnectionAlertEngine.syncWifiBaseline(appContext) }
+            // unregister() may have run while the baseline was syncing:
+            // if the slot no longer holds this callback, do not register
+            // it — otherwise it would leak and fire forever.
+            if (callback !== cb) return@launch
             try {
                 manager.registerNetworkCallback(request, cb)
             } catch (_: Exception) {

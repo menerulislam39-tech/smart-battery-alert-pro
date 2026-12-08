@@ -31,7 +31,7 @@ sealed interface ChargingEstimate {
     data object Calculating : ChargingEstimate
 
     data class Ready(
-        /** Percent gained per minute, from the last-10-minute window. */
+        /** Percent gained per minute, from the last-30-minute window. */
         val ratePercentPerMin: Float,
         /** Minutes left until 100%. */
         val minutesToFull: Int,
@@ -84,6 +84,9 @@ object ChargingEstimator {
         currentMa: Int?,
         voltageVolts: Float
     ): ChargingEstimate {
+        // Already full (or a stale 100% reading): no time is left to
+        // estimate, and ceil() would otherwise show "1 min left".
+        if (levelPercent >= 100) return ChargingEstimate.NotCharging
         // Slow charging: the 30-minute window may hold too few
         // samples, so fall back to the full kept span (up to an hour)
         // before giving up with "Calculating…".
