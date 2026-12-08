@@ -84,13 +84,21 @@ object NotificationHelper {
 
     /**
      * Ongoing alarm notification for a connection alert (charger/WiFi).
-     * Same foreground-service notification as the battery alarm, with a
-     * Stop action — but deliberately NO full-screen intent: the big
-     * lock-screen screen (AlarmActivity) stays for battery thresholds
-     * only. This one arrives as a normal high-priority notification
-     * (visible on the lock screen, PUBLIC) that the user can tap.
+     * The message reaches the floating window too (code 9): when the
+     * full-screen path can fire it opens AlarmActivity at once;
+     * otherwise this arrives as a high-priority heads-up notification
+     * and TAPPING it opens AlarmActivity with the same title/message
+     * (before code 9 the tap opened the dashboard, so the message
+     * never appeared in any window). "বন্ধ করো" stops the ringing;
+     * "৫ মিনিট পরে" snoozes it for 5 minutes.
      */
-    fun connectionAlertNotification(context: Context, title: String, text: String): android.app.Notification {
+    fun connectionAlertNotification(
+        context: Context,
+        title: String,
+        text: String,
+        showFullScreen: Boolean = false,
+        percent: Int = -1
+    ): android.app.Notification {
         createChannels(context)
         val stopIntent = Intent(context, AlarmService::class.java)
             .setAction(AlarmService.ACTION_STOP)
@@ -98,17 +106,73 @@ object NotificationHelper {
             context, 1, stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(context, CHANNEL_ALARM)
+        val windowPending = alarmActivityPending(
+            context, percent, text, title, isConnection = true, requestCode = 5
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_ALARM)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setContentIntent(openAppIntent(context))
+            .setContentIntent(windowPending)
             .addAction(android.R.drawable.ic_media_pause, "বন্ধ করো", stopPending)
+            .addAction(
+                android.R.drawable.ic_lock_idle_alarm, "৫ মিনিট পরে",
+                snoozePending(context, percent, text, title, isConnection = true, requestCode = 6)
+            )
             .setOngoing(true)
-            .build()
+        if (showFullScreen) {
+            builder.setFullScreenIntent(windowPending, true)
+        }
+        return builder.build()
+    }
+
+    /** PendingIntent that opens the floating alarm window
+     * (AlarmActivity) with this alarm's title/message/%. */
+    private fun alarmActivityPending(
+        context: Context,
+        percent: Int,
+        message: String,
+        title: String,
+        isConnection: Boolean,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(context, AlarmActivity::class.java).apply {
+            putExtra(AlarmActivity.EXTRA_PERCENT, percent)
+            putExtra(AlarmActivity.EXTRA_MESSAGE, message)
+            putExtra(AlarmActivity.EXTRA_TITLE, title)
+            putExtra(AlarmActivity.EXTRA_IS_CONNECTION, isConnection)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /** PendingIntent for the "৫ মিনিট পরে" snooze action: a broadcast
+     * to the manifest receiver (no foreground-service start needed,
+     * so it works from a notification tap in the background). */
+    private fun snoozePending(
+        context: Context,
+        percent: Int,
+        message: String,
+        title: String,
+        isConnection: Boolean,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(context, BatteryAlertReceiver::class.java)
+            .setAction(BatteryAlertReceiver.ACTION_SNOOZE_REQUEST)
+            .putExtra(BatteryAlertReceiver.EXTRA_SNOOZE_PERCENT, percent)
+            .putExtra(BatteryAlertReceiver.EXTRA_SNOOZE_MESSAGE, message)
+            .putExtra(BatteryAlertReceiver.EXTRA_SNOOZE_TITLE, title)
+            .putExtra(BatteryAlertReceiver.EXTRA_SNOOZE_IS_CONNECTION, isConnection)
+        return PendingIntent.getBroadcast(
+            context, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     /**
@@ -131,7 +195,10 @@ object NotificationHelper {
         context: Context,
         percent: Int,
         message: String,
-        showFullScreen: Boolean
+        showFullScreen: Boolean,
+        /** Window/notification title — "চার্জ থেকে খুলো" for battery
+         * thresholds; connection alerts pass their own title. */
+        title: String = "চার্জ থেকে খুলো"
     ): android.app.Notification {
         createChannels(context)
         val stopIntent = Intent(context, AlarmService::class.java)
@@ -140,24 +207,22 @@ object NotificationHelper {
             context, 1, stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val fullScreenIntent = Intent(context, AlarmActivity::class.java).apply {
-            putExtra(AlarmActivity.EXTRA_PERCENT, percent)
-            putExtra(AlarmActivity.EXTRA_MESSAGE, message)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val fullScreenPending = PendingIntent.getActivity(
-            context, 2, fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val fullScreenPending = alarmActivityPending(
+            context, percent, message, title, isConnection = false, requestCode = 2
         )
         val builder = NotificationCompat.Builder(context, CHANNEL_ALARM)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("চার্জ থেকে খুলো")
+            .setContentTitle(title)
             .setContentText(message)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(fullScreenPending)
             .addAction(android.R.drawable.ic_media_pause, "বন্ধ করো", stopPending)
+            .addAction(
+                android.R.drawable.ic_lock_idle_alarm, "৫ মিনিট পরে",
+                snoozePending(context, percent, message, title, isConnection = false, requestCode = 3)
+            )
             .setOngoing(true)
         if (showFullScreen) {
             builder.setFullScreenIntent(fullScreenPending, true)

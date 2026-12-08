@@ -51,6 +51,9 @@ class AlarmService : Service() {
         /** Bengali title/text for a connection alert notification. */
         const val EXTRA_TITLE = "title"
         const val EXTRA_TEXT = "text"
+        /** True when this alarm is a connection alert (charger/WiFi),
+         * so the floating window's snooze re-fires it the same way. */
+        const val EXTRA_IS_CONNECTION = "is_connection"
     }
 
     /** True only while a battery-threshold alarm is ringing (see above). */
@@ -100,10 +103,19 @@ class AlarmService : Service() {
                 val notification = if (intent.getBooleanExtra(EXTRA_SHOW_FULLSCREEN, true)) {
                     NotificationHelper.alarmNotification(this, percent, message, showFullScreen)
                 } else {
+                    // Connection alerts reach the floating window too
+                    // (code 9): same full-screen gate as battery
+                    // alarms, so the message shows in AlarmActivity —
+                    // before code 9 the tap opened the dashboard and
+                    // the window never appeared for these alerts.
+                    // The MIUI pop-up switch is a third gate the app
+                    // cannot read — the Setup checklist covers it.
                     NotificationHelper.connectionAlertNotification(
                         this,
                         intent.getStringExtra(EXTRA_TITLE).orEmpty(),
-                        intent.getStringExtra(EXTRA_TEXT).orEmpty()
+                        intent.getStringExtra(EXTRA_TEXT).orEmpty(),
+                        showFullScreen,
+                        intent.getIntExtra(EXTRA_PERCENT, -1)
                     )
                 }
                 startForeground(
@@ -117,6 +129,12 @@ class AlarmService : Service() {
                 // the service left AlarmActivity open with the screen
                 // kept on, forcing a second "বন্ধ করো" tap.
                 sendBroadcast(Intent(ACTION_ALARM_STOPPED))
+                // A stopped alarm must not ring again: cancel any
+                // pending snooze (a snooze is scheduled AFTER the
+                // stop in its own flow, so this never kills a fresh
+                // snooze).
+                AlarmManagerHelper.cancelSnooze(this, isConnection = false)
+                AlarmManagerHelper.cancelSnooze(this, isConnection = true)
                 stopSelf()
             }
         }

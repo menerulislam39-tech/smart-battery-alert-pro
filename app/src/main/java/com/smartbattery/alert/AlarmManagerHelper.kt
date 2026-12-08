@@ -28,6 +28,10 @@ object AlarmManagerHelper {
     @Volatile
     private var player: MediaPlayer? = null
 
+    /** Distinct snooze request codes so the two snooze kinds never clobber each other. */
+    private const val SNOOZE_REQUEST_BATTERY = 10
+    private const val SNOOZE_REQUEST_CONNECTION = 11
+
     val isPlaying: Boolean
         get() = player?.isPlaying == true
 
@@ -140,11 +144,19 @@ object AlarmManagerHelper {
 
     /**
      * Starts the alarm service for a connection alert (charger/WiFi).
-     * Same ringing as a battery alarm, but the notification carries the
-     * given Bengali title/text and NO full-screen intent — the big
-     * lock-screen screen stays for battery thresholds only.
+     * Same ringing as a battery alarm, and (code 9) the same floating
+     * window: AlarmService attaches the full-screen intent when it
+     * can really fire, otherwise the notification is a high-priority
+     * heads-up whose tap opens AlarmActivity with the same title/text.
      */
-    fun startConnectionAlarmService(context: Context, toneUriString: String?, title: String, text: String) {
+    fun startConnectionAlarmService(
+        context: Context,
+        toneUriString: String?,
+        title: String,
+        text: String,
+        /** Current battery % for the floating window's ring (-1 = unknown, shows "—"). */
+        percent: Int = -1
+    ) {
         val intent = Intent(context, AlarmService::class.java)
             .setAction(AlarmService.ACTION_START)
             .putExtra(AlarmService.EXTRA_TONE_URI, toneUriString)
@@ -152,6 +164,7 @@ object AlarmManagerHelper {
             .putExtra(AlarmService.EXTRA_STOP_ON_UNPLUG, false)
             .putExtra(AlarmService.EXTRA_TITLE, title)
             .putExtra(AlarmService.EXTRA_TEXT, text)
+            .putExtra(AlarmService.EXTRA_PERCENT, percent)
         startServiceSafely(context, intent) {
             NotificationHelper.showBatteryNotification(context, title, text)
         }
@@ -190,6 +203,10 @@ object AlarmManagerHelper {
     fun stopAlarmCompletely(context: Context) {
         stopAlarm()
         stopAlarmService(context)
+        // A stopped alarm must not ring again: cancel any pending
+        // snooze too. Callers that SNOOZE schedule AFTER this call.
+        cancelSnooze(context, isConnection = false)
+        cancelSnooze(context, isConnection = true)
     }
 
     /**
@@ -234,6 +251,77 @@ object AlarmManagerHelper {
             .setAction(BatteryAlertReceiver.ACTION_FULL_REMINDER)
         return PendingIntent.getBroadcast(
             context, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /**
+     * Snooze ("৫ মিনিট পরে আবার"): re-ring the SAME alarm once, 5
+     * minutes later, with the same % / message / title. Uses
+     * setAndAllowWhileIdle (no exact-alarm permission needed) — in
+     * Doze it may arrive a few minutes late, never early. The
+     * payload rides in the PendingIntent extras, so it survives the
+     * process dying. Battery and connection alarms get different
+     * request codes, so cancelling one never cancels the other.
+     */
+    fun scheduleSnooze(
+        context: Context,
+        percent: Int,
+        message: String,
+        title: String,
+        isConnection: Boolean
+    ) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pending = snoozePendingIntent(context, percent, message, title, isConnection)
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            System.currentTimeMillis() + 5 * 60 * 1000L,
+            pending
+        )
+    }
+
+    /** Cancels a pending snooze. Called when the user presses "বন্ধ
+     * করো" (a stopped alarm must not ring again) and when the
+     * charger is unplugged (a battery snooze's job is done). Callers
+     * that SNOOZE must schedule AFTER stopping — stopAlarmCompletely
+     * cancels the snooze first. */
+    fun cancelSnooze(context: Context, isConnection: Boolean) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val pending = snoozePendingIntent(context, 0, "", "", isConnection)
+        alarmManager.cancel(pending)
+        pending.cancel()
+    }
+
+    /** True when a snooze of this kind is already pending. */
+    fun isSnoozeScheduled(context: Context, isConnection: Boolean): Boolean {
+        val intent = Intent(context, BatteryAlertReceiver::class.java)
+            .setAction(BatteryAlertReceiver.ACTION_SNOOZE)
+        val existing = PendingIntent.getBroadcast(
+            context,
+            if (isConnection) SNOOZE_REQUEST_CONNECTION else SNOOZE_REQUEST_BATTERY,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        return existing != null
+    }
+
+    private fun snoozePendingIntent(
+        context: Context,
+        percent: Int,
+        message: String,
+        title: String,
+        isConnection: Boolean
+    ): PendingIntent {
+        val intent = Intent(context, BatteryAlertReceiver::class.java)
+            .setAction(BatteryAlertReceiver.ACTION_SNOOZE)
+            .putExtra(BatteryAlertReceiver.EXTRA_SNOOZE_PERCENT, percent)
+            .putExtra(BatteryAlertReceiver.EXTRA_SNOOZE_MESSAGE, message)
+            .putExtra(BatteryAlertReceiver.EXTRA_SNOOZE_TITLE, title)
+            .putExtra(BatteryAlertReceiver.EXTRA_SNOOZE_IS_CONNECTION, isConnection)
+        return PendingIntent.getBroadcast(
+            context,
+            if (isConnection) SNOOZE_REQUEST_CONNECTION else SNOOZE_REQUEST_BATTERY,
+            intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
